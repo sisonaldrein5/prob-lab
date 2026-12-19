@@ -13,7 +13,7 @@ function lineCandidates(p,key){
   for(let line=lo+0.5;line<=hi+0.001;line+=1){
     const h=hitRate(vals.slice(0,10),line), h20=hitRate(vals.slice(0,20),line);
     if(h.n<10 || h20.n<10) continue;
-    out.push({line,hit10:h,hit20:h20,source:"Historical threshold"});
+    out.push({line,hit10:h,hit20:h20,source:"Model-estimated line"});
   }
   return out;
 }
@@ -36,29 +36,27 @@ function buildPicks(){
     for(const key of propKeys){
       const P=PROPS[key], vals=p.logs.slice(0,40).map(P.f);
       if(vals.length<10) continue;
+      // Context is calculated once and used to create a realistic model line when no market line exists.
+      const cx=ctxFactors(p,key,{opp,home,teams:X.teams,lgDef:X.lgDef,scoreDate:game.date,out:outMates()});
       const market=LN?.lines?.[norm(p.name)+"|"+key];
       let candidates=[];
       if(market && Number.isFinite(Number(market.line))){
         const line=Number(market.line), h5=hitRate(vals.slice(0,5),line),h10=hitRate(vals.slice(0,10),line),h20=hitRate(vals.slice(0,20),line);
         candidates=[{line,hit5:h5,hit10:h10,hit20:h20,source:"Sportsbook",book:market.book,odds:market.over}];
       } else {
-        // Keep the search bounded: evaluate only the two strongest historical thresholds per player/prop.
-        candidates=lineCandidates(p,key)
-          .filter(c=>Math.max(c.hit10.pct,c.hit10.miss/c.hit10.n)>=0.6 && Math.max(c.hit20.pct,c.hit20.miss/c.hit20.n)>=0.55)
-          .map(c=>({...c,hit5:hitRate(vals.slice(0,5),c.line)}))
-          .sort((a,b)=>Math.min(Math.max(b.hit10.pct,b.hit10.miss/b.hit10.n),Math.max(b.hit20.pct,b.hit20.miss/b.hit20.n))-Math.min(Math.max(a.hit10.pct,a.hit10.miss/a.hit10.n),Math.max(a.hit20.pct,a.hit20.miss/a.hit20.n)))
-          .slice(0,2);
+        // Estimate the line from the model's context-adjusted projection, rounded to the nearest half point.
+        const baseline=predict(p.logs,key,0.5,home,cx.factors);
+        if(!baseline || !Number.isFinite(baseline.mu)) continue;
+        const line=Math.max(0.5,Math.round(baseline.mu*2)/2);
+        candidates=[{line,hit5:hitRate(vals.slice(0,5),line),hit10:hitRate(vals.slice(0,10),line),hit20:hitRate(vals.slice(0,20),line),source:"Model-estimated line"}];
       }
-      if(!candidates.length) continue;
-      // Context adjustments are identical across candidate lines, so calculate once per player/prop.
-      const cx=ctxFactors(p,key,{opp,home,teams:X.teams,lgDef:X.lgDef,scoreDate:game.date,out:outMates()});
       for(const c of candidates){
         const pr=predict(p.logs,key,c.line,home,cx.factors);
         if(!pr) continue;
         const side=pr.over>=pr.under?"OVER":"UNDER", probability=side==="OVER"?pr.over:pr.under;
         const hist=side==="OVER"?c.hit10.pct:c.hit10.miss/c.hit10.n;
         const hist20=side==="OVER"?c.hit20.pct:c.hit20.miss/c.hit20.n;
-        if(probability<0.57 || hist<0.6) continue;
+        if(!Number.isFinite(probability) || probability<0.5) continue;
         const injuryFlag=inj&&/questionable|doubtful|day-to-day/i.test(inj.status);
         const score=probability*0.55+hist*0.25+hist20*0.12+Math.min(role.mins/36,1)*0.08-(injuryFlag?0.12:0);
         picks.push({p,game,opp,home,key,line:c.line,side,probability,pr,h5:c.hit5,h10:c.hit10,h20:c.hit20,selected5:sideRate(c.hit5,side),selected10:sideRate(c.hit10,side),selected20:sideRate(c.hit20,side),source:c.source,book:c.book,role,inj,injuryFlag,score});
@@ -78,7 +76,7 @@ let current=[];
 function render(){
  const host=document.getElementById("topPicks"); if(!host)return;
  current=buildPicks();
- const lineStamp=LN.updated?`Sportsbook lines updated ${new Date(LN.updated).toLocaleString()}`:"No sportsbook lines available; historical-threshold lines are used and are NOT sportsbook offers.";
+ const lineStamp=LN.updated?`Sportsbook lines updated ${new Date(LN.updated).toLocaleString()}`:"No sportsbook lines available; model-estimated lines are used and are NOT sportsbook offers.";
  const bt=BT&&BT.n?`<div class="pick-note">Historical model evaluation: ${BT.n.toLocaleString()} rolling comparisons · hit rate ${pct(BT.hit_rate)} · Brier ${BT.brier==null?"—":BT.brier} · Log loss ${BT.log_loss==null?"—":BT.log_loss} <span class="mut">(synthetic historical reference lines, not archived sportsbook lines)</span></div>`:"";
  host.innerHTML=`<div class="top-head"><div><div class="eyebrow">DAILY NBA ANALYTICS</div><h2>TOP 10 BEST PICKS TODAY</h2><p>Ranked using historical hit rates, model estimates, minutes and available injury context.</p></div><button id="refreshPicks">Refresh picks</button></div><p class="pick-note">${esc(lineStamp)} · Lineup data is not supplied by the current ESPN feed; role is inferred from recent minutes, not confirmed starter status.</p>${bt}${current.length?current.map(pickCard).join(""):'<div class="pick-empty">No eligible picks meet the current sample-size and probability thresholds. Check that today’s schedule and player data are synced.</div>'}`;
  document.getElementById("refreshPicks")?.addEventListener("click",render);
