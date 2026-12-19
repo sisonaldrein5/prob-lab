@@ -40,52 +40,62 @@ function buildPicks(){
       const cx=ctxFactors(p,key,{opp,home,teams:X.teams,lgDef:X.lgDef,scoreDate:game.date,out:outMates()});
       const market=LN?.lines?.[norm(p.name)+"|"+key];
       const candidates=[];
-      // Only show picks with a real sportsbook price in the requested decimal-odds range.
-      if(!market || !Number.isFinite(Number(market.line))) continue;
-      for(const side of ["over","under"]){
-        const odds=Number(market[side]);
-        if(!Number.isFinite(odds) || odds<1.50 || odds>1.90) continue;
-        candidates.push({
-          line:Number(market.line),
-          side:side.toUpperCase(),
-          odds,
-          book:market[side+"Book"]||market.book||"Sportsbook",
-          hit5:hitRate(vals.slice(0,5),Number(market.line)),
-          hit10:hitRate(vals.slice(0,10),Number(market.line)),
-          hit20:hitRate(vals.slice(0,20),Number(market.line)),
-          source:"Sportsbook"
-        });
+      if(market && Number.isFinite(Number(market.line))){
+        // Use the real market line when available, but only attach odds inside the requested range.
+        for(const side of ["over","under"]){
+          const odds=Number(market[side]);
+          if(!Number.isFinite(odds) || odds<1.50 || odds>1.90) continue;
+          candidates.push({line:Number(market.line),side:side.toUpperCase(),odds,book:market[side+"Book"]||market.book||"Sportsbook",source:"Sportsbook"});
+        }
+      } else {
+        // No market line: build plausible half-point lines around the context-adjusted projection.
+        const base=predict(p.logs,key,0.5,home,cx.factors);
+        if(!base || !Number.isFinite(base.mu) || base.mu<0) continue;
+        const center=Math.round(base.mu*2)/2;
+        const minLine=key==="FG3"?1.5:0.5;
+        const seenLines=new Set();
+        for(let step=-4;step<=4;step++){
+          const line=Math.max(minLine,center+step*0.5);
+          if(seenLines.has(line)) continue;
+          seenLines.add(line);
+          candidates.push({line,source:"Model-estimated line"});
+        }
       }
       for(const c of candidates){
         const pr=predict(p.logs,key,c.line,home,cx.factors);
         if(!pr) continue;
-        const side=c.side, probability=side==="OVER"?pr.over:pr.under;
-        const hist=side==="OVER"?c.hit10.pct:c.hit10.miss/c.hit10.n;
-        const hist20=side==="OVER"?c.hit20.pct:c.hit20.miss/c.hit20.n;
-        if(!Number.isFinite(probability) || probability<0.5) continue;
+        const sides=c.side?[c.side]:["OVER","UNDER"];
+        for(const side of sides){
+        const probability=side==="OVER"?pr.over:pr.under;
+        if(!Number.isFinite(probability) || probability<0.55 || probability>0.85) continue;
+        const h5=hitRate(vals.slice(0,5),c.line),h10=hitRate(vals.slice(0,10),c.line),h20=hitRate(vals.slice(0,20),c.line);
+        if(h10.n<8 || h20.n<10) continue;
+        const hist=side==="OVER"?h10.pct:h10.miss/h10.n;
+        const hist20=side==="OVER"?h20.pct:h20.miss/h20.n;
         const injuryFlag=inj&&/questionable|doubtful|day-to-day/i.test(inj.status);
-        const hist5=side==="OVER"?c.hit5.pct:c.hit5.miss/c.hit5.n;
+        const hist5=side==="OVER"?h5.pct:h5.miss/h5.n;
         const score=probability*0.20+hist5*0.15+hist*0.35+hist20*0.20+Math.min(role.mins/36,1)*0.10-(injuryFlag?0.12:0);
-        picks.push({p,game,opp,home,key,line:c.line,side,probability,pr,h5:c.hit5,h10:c.hit10,h20:c.hit20,selected5:sideRate(c.hit5,side),selected10:sideRate(c.hit10,side),selected20:sideRate(c.hit20,side),source:c.source,book:c.book,odds:c.odds,role,inj,injuryFlag,score});
+        picks.push({p,game,opp,home,key,line:c.line,side,probability,pr,h5,h10,h20,selected5:sideRate(h5,side),selected10:sideRate(h10,side),selected20:sideRate(h20,side),source:c.source,book:c.book,odds:c.odds,role,inj,injuryFlag,score});
+        }
       }
     }
   }
-  picks.sort((a,b)=>b.score-a.score);
+  picks.sort((a,b)=>b.probability-a.probability || b.score-a.score);
   const unique=[],seen=new Set();
   for(const x of picks){const k=x.p.id+"|"+x.key;if(seen.has(k))continue;seen.add(k);unique.push(x);if(unique.length===10)break;}
   return unique;
 }
 function pickCard(x,i){
  const p=x.p, role=x.role, status=x.inj?x.inj.status:"No injury listing in feed";
- return `<article class="pick-card"><div class="pick-rank">${i+1}</div><div class="pick-main"><div class="pick-title">${esc(p.name)} <span>${esc(p.team)} vs ${esc(x.opp)}</span></div><div class="pick-prop ${x.side==="OVER"?"pick-over":"pick-under"}">${x.side} ${x.line} ${esc(PROPS[x.key].label)}</div><div class="pick-meta">Last 5: ${x.selected5.hit}/${x.selected5.n} (${pct(x.selected5.pct)}) · Last 10: ${x.selected10.hit}/${x.selected10.n} (${pct(x.selected10.pct)}) · Last 20: ${x.selected20.hit}/${x.selected20.n} (${pct(x.selected20.pct)})</div><div class="pick-meta">Model projection: ${round(x.pr.mu)} ${esc(PROPS[x.key].label)} · Expected minutes: ${round(role.mins)} · ${esc(role.role)} · ${esc(status)} · ${esc(x.source)} · ${x.odds.toFixed(2)} odds · ${esc(x.book)}</div><div class="pick-meta">Game: ${new Date(x.game.startUTC).toLocaleString([], {weekday:"short",hour:"numeric",minute:"2-digit"})}</div></div><div class="pick-prob"><strong>${pct(x.probability)}</strong><small>model estimate</small><small>Hit rate ≠ probability</small></div><div class="pick-actions"><button data-pick-mate="${i}">WITHOUT TEAMMATE</button><button data-pick-h2h="${i}">HEAD-TO-HEAD</button></div></article>`;
+ return `<article class="pick-card"><div class="pick-rank">${i+1}</div><div class="pick-main"><div class="pick-title">${esc(p.name)} <span>${esc(p.team)} vs ${esc(x.opp)}</span></div><div class="pick-prop ${x.side==="OVER"?"pick-over":"pick-under"}">${x.side} ${x.line} ${esc(PROPS[x.key].label)}</div><div class="pick-meta">Last 5: ${x.selected5.hit}/${x.selected5.n} (${pct(x.selected5.pct)}) · Last 10: ${x.selected10.hit}/${x.selected10.n} (${pct(x.selected10.pct)}) · Last 20: ${x.selected20.hit}/${x.selected20.n} (${pct(x.selected20.pct)})</div><div class="pick-meta">Model projection: ${round(x.pr.mu)} ${esc(PROPS[x.key].label)} · Expected minutes: ${round(role.mins)} · ${esc(role.role)} · ${esc(status)} · ${esc(x.source)}${Number.isFinite(x.odds)?` · ${x.odds.toFixed(2)} odds · ${esc(x.book)}`:" · sportsbook odds unavailable"}</div><div class="pick-meta">Game: ${new Date(x.game.startUTC).toLocaleString([], {weekday:"short",hour:"numeric",minute:"2-digit"})}</div></div><div class="pick-prob"><strong>${pct(x.probability)}</strong><small>model estimate</small><small>Hit rate ≠ probability</small></div><div class="pick-actions"><button data-pick-mate="${i}">WITHOUT TEAMMATE</button><button data-pick-h2h="${i}">HEAD-TO-HEAD</button></div></article>`;
 }
 let current=[];
 function render(){
  const host=document.getElementById("topPicks"); if(!host)return;
  current=buildPicks();
- const lineStamp=LN.updated?`Sportsbook lines updated ${new Date(LN.updated).toLocaleString()}`:"Only real sportsbook picks priced from 1.50 to 1.90 are shown. No model-generated odds.";
+ const lineStamp=LN.updated?`Sportsbook lines updated ${new Date(LN.updated).toLocaleString()}`:"Sportsbook odds are shown only when verified and priced 1.50–1.90. Otherwise, lines and hit probabilities are model estimates.";
  const bt=BT&&BT.n?`<div class="pick-note">Historical model evaluation: ${BT.n.toLocaleString()} rolling comparisons · hit rate ${pct(BT.hit_rate)} · Brier ${BT.brier==null?"—":BT.brier} · Log loss ${BT.log_loss==null?"—":BT.log_loss} <span class="mut">(synthetic historical reference lines, not archived sportsbook lines)</span></div>`:"";
- host.innerHTML=`<div class="top-head"><div><div class="eyebrow">DAILY NBA ANALYTICS</div><h2>TOP 10 BEST PICKS TODAY</h2><p>Ranked mainly by recent historical hit rates, with model probability, projected stat line, minutes and injury context.</p></div><button id="refreshPicks">Refresh picks</button></div><p class="pick-note">${esc(lineStamp)} · Lineup data is not supplied by the current ESPN feed; role is inferred from recent minutes, not confirmed starter status.</p>${bt}${current.length?current.map(pickCard).join(""):'<div class="pick-empty">No real sportsbook player props currently match the 1.50–1.90 odds filter. Check the sportsbook sync or try again later.</div>'}`;
+ host.innerHTML=`<div class="top-head"><div><div class="eyebrow">DAILY NBA ANALYTICS</div><h2>TOP 10 BEST PICKS TODAY</h2><p>Ranked by estimated chance to hit. Model-estimated lines are used when sportsbook lines are unavailable; verified sportsbook odds are shown when available.</p></div><button id="refreshPicks">Refresh picks</button></div><p class="pick-note">${esc(lineStamp)} · Lineup data is not supplied by the current ESPN feed; role is inferred from recent minutes, not confirmed starter status.</p>${bt}${current.length?current.map(pickCard).join(""):'<div class="pick-empty">Not enough eligible player props have reliable data for today’s slate.</div>'}`;
  document.getElementById("refreshPicks")?.addEventListener("click",render);
  host.querySelectorAll("[data-pick-mate]").forEach(b=>b.onclick=()=>openAnalysis(current[+b.dataset.pickMate],"mate"));
  host.querySelectorAll("[data-pick-h2h]").forEach(b=>b.onclick=()=>openAnalysis(current[+b.dataset.pickH2h],"h2h"));
