@@ -100,5 +100,5 @@ function renderDetail(){
  $("star").onclick=()=>{fav.has(p.id)?fav.delete(p.id):fav.add(p.id);try{localStorage.setItem("fav",JSON.stringify([...fav]))}catch(e){}renderList();renderDetail()};
 }
 $("q").oninput=renderList;$("favOnly").onclick=e=>{favOnly=!favOnly;e.target.classList.toggle("on",favOnly);renderList()};$("refresh").onclick=load;
-load();setInterval(load,60000);
+load();
 </script></body></html>
