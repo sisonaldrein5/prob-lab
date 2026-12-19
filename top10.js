@@ -47,8 +47,9 @@ function buildPicks(){
           if(!Number.isFinite(odds) || odds<1.50 || odds>1.90) continue;
           candidates.push({line:Number(market.line),side:side.toUpperCase(),odds,book:market[side+"Book"]||market.book||"Sportsbook",source:"Sportsbook"});
         }
-      } else {
-        // No market line: build plausible half-point lines around the context-adjusted projection.
+      }
+      // If no qualifying sportsbook price is available, estimate realistic half-point lines from the model.
+      if(!candidates.length){
         const base=predict(p.logs,key,0.5,home,cx.factors);
         if(!base || !Number.isFinite(base.mu) || base.mu<0) continue;
         const center=Math.round(base.mu*2)/2;
