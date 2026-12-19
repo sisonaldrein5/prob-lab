@@ -42,11 +42,17 @@ function buildPicks(){
         const line=Number(market.line), h5=hitRate(vals.slice(0,5),line),h10=hitRate(vals.slice(0,10),line),h20=hitRate(vals.slice(0,20),line);
         candidates=[{line,hit5:h5,hit10:h10,hit20:h20,source:"Sportsbook",book:market.book,odds:market.over}];
       } else {
-        candidates=lineCandidates(p,key).filter(c=>Math.max(c.hit10.pct,c.hit10.miss/c.hit10.n)>=0.6 && Math.max(c.hit20.pct,c.hit20.miss/c.hit20.n)>=0.55);
-        candidates=candidates.map(c=>({...c,hit5:hitRate(vals.slice(0,5),c.line)}));
+        // Keep the search bounded: evaluate only the two strongest historical thresholds per player/prop.
+        candidates=lineCandidates(p,key)
+          .filter(c=>Math.max(c.hit10.pct,c.hit10.miss/c.hit10.n)>=0.6 && Math.max(c.hit20.pct,c.hit20.miss/c.hit20.n)>=0.55)
+          .map(c=>({...c,hit5:hitRate(vals.slice(0,5),c.line)}))
+          .sort((a,b)=>Math.min(Math.max(b.hit10.pct,b.hit10.miss/b.hit10.n),Math.max(b.hit20.pct,b.hit20.miss/b.hit20.n))-Math.min(Math.max(a.hit10.pct,a.hit10.miss/a.hit10.n),Math.max(a.hit20.pct,a.hit20.miss/a.hit20.n)))
+          .slice(0,2);
       }
+      if(!candidates.length) continue;
+      // Context adjustments are identical across candidate lines, so calculate once per player/prop.
+      const cx=ctxFactors(p,key,{opp,home,teams:X.teams,lgDef:X.lgDef,scoreDate:game.date,out:outMates()});
       for(const c of candidates){
-        const cx=ctxFactors(p,key,{opp,home,teams:X.teams,lgDef:X.lgDef,scoreDate:game.date,out:outMates()});
         const pr=predict(p.logs,key,c.line,home,cx.factors);
         if(!pr) continue;
         const side=pr.over>=pr.under?"OVER":"UNDER", probability=side==="OVER"?pr.over:pr.under;
