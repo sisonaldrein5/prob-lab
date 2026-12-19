@@ -94,7 +94,7 @@ let current=[];
 function render(){
  const host=document.getElementById("topPicks"); if(!host)return;
  current=buildPicks();
- const lineStamp=LN.updated?`Sportsbook lines updated ${new Date(LN.updated).toLocaleString()}`:"Sportsbook odds are shown only when verified and priced 1.50–1.90. Otherwise, lines and hit probabilities are model estimates.";
+ const lineCount=Object.keys(LN?.lines||{}).length; const lineStamp=lineCount?`Sportsbook data updated ${LN.updated?new Date(LN.updated).toLocaleString():"recently"} · odds are shown only when verified at 1.50–1.90`:"No sportsbook lines loaded · showing model-estimated lines and probabilities; no odds are invented.";
  const bt=BT&&BT.n?`<div class="pick-note">Historical model evaluation: ${BT.n.toLocaleString()} rolling comparisons · hit rate ${pct(BT.hit_rate)} · Brier ${BT.brier==null?"—":BT.brier} · Log loss ${BT.log_loss==null?"—":BT.log_loss} <span class="mut">(synthetic historical reference lines, not archived sportsbook lines)</span></div>`:"";
  host.innerHTML=`<div class="top-head"><div><div class="eyebrow">DAILY NBA ANALYTICS</div><h2>TOP 10 BEST PICKS TODAY</h2><p>Ranked by estimated chance to hit. Model-estimated lines are used when sportsbook lines are unavailable; verified sportsbook odds are shown when available.</p></div><button id="refreshPicks">Refresh picks</button></div><p class="pick-note">${esc(lineStamp)} · Lineup data is not supplied by the current ESPN feed; role is inferred from recent minutes, not confirmed starter status.</p>${bt}${current.length?current.map(pickCard).join(""):'<div class="pick-empty">Not enough eligible player props have reliable data for today’s slate.</div>'}`;
  document.getElementById("refreshPicks")?.addEventListener("click",render);
