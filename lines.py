@@ -10,39 +10,56 @@ DEFAULT_ODDIDS = ",".join(f"{s}-PLAYER_ID-game-ou-over" for s in ["points", "reb
 def norm(s):
     return "".join(c for c in unicodedata.normalize("NFD", s) if not unicodedata.combining(c) and c not in ".'’ _").lower()
 
-def to_int(x):
-    try: return int(str(x).replace("+", ""))
-    except Exception: return None
+def decimal_odds(value):
+    try:
+        x = float(str(value).replace("+", ""))
+        if x == 0: return None
+        return round(1 + (x / 100 if x > 0 else 100 / abs(x)), 3)
+    except Exception:
+        return None
+
+def norm(s):
+    return "".join(c for c in unicodedata.normalize("NFD", s) if not unicodedata.combining(c) and c not in ".'’ _").lower()
 
 def parse_event(ev, unknown=None):
     out = {}
-    game = ev.get("eventID", "")
     for odd in (ev.get("odds") or {}).values():
-        if odd.get("sideID") != "over" or odd.get("periodID") != "game": continue
+        if odd.get("periodID") != "game": continue
+        side = odd.get("sideID")
+        if side not in ("over", "under"): continue
         pid = odd.get("statEntityID") or ""
         if pid in ("", "all", "home", "away"): continue
         stat = STATS.get(odd.get("statID"))
         if not stat:
             if unknown is not None: unknown.add(odd.get("statID"))
             continue
-        line = price = book = None
+        raw_line = odd.get("bookOverUnder") or odd.get("fairOverUnder")
         byb = odd.get("byBookmaker") or {}
+        chosen = None
         for b in PREF + [k for k in byb if k not in PREF]:
             e = byb.get(b) or {}
-            if e.get("available", True) and e.get("overUnder") not in (None, ""):
-                line, price, book = float(e["overUnder"]), to_int(e.get("odds")), b; break
-        if line is None:
-            c = odd.get("bookOverUnder") or odd.get("fairOverUnder")
-            if c in (None, ""): continue
-            line, price, book = float(c), to_int(odd.get("bookOdds")), "consensus"
-        name = norm("".join(pid.split("_")[:-2]))  # NAME_PARTS_1_NBA -> normalized name
-        out[f"{name}|{stat}"] = {"line": line, "book": book, "over": price, "game": game}
+            if e.get("available", True) and e.get("overUnder") not in (None, "") and e.get("odds") not in (None, ""):
+                chosen = (b, float(e["overUnder"]), decimal_odds(e["odds"]))
+                break
+        if chosen:
+            book, line, price = chosen
+        else:
+            if raw_line in (None, ""): continue
+            line = float(raw_line)
+            price = decimal_odds(odd.get("bookOdds"))
+            book = "consensus"
+        if price is None: continue
+        name = norm("_".join(pid.split("_")[:-2]))
+        key = f"{name}|{stat}"
+        market = out.setdefault(key, {"line": line})
+        market[side] = price
+        market[side + "Book"] = book
     return out
 
 def main():
     key = os.environ.get("SGO_API_KEY")
     if not key: print("SGO_API_KEY not set; skipping (lines stay manual)"); return
-    q = {"apiKey": key, "leagueID": "NBA", "oddsAvailable": "true", "limit": "20", "oddIDs": os.environ.get("SGO_ODDIDS", DEFAULT_ODDIDS)}
+    q = {"apiKey": key, "leagueID": "NBA", "oddsAvailable": "true", "limit": "20", "oddIDs": os.environ.get("SGO_ODDIDS", DEFAULT_ODDIDS), "includeOpposingOdds": "true"}
     raw = json.load(urllib.request.urlopen(f"https://api.sportsgameodds.com/v2/events?{urllib.parse.urlencode(q)}", timeout=60))
     now, lines, unknown = dt.datetime.now(dt.timezone.utc), {}, set()
     for ev in raw.get("data", []):
