@@ -46,7 +46,7 @@ function buildPicks(){
       } else {
         // Estimate the line from the model's context-adjusted projection, rounded to the nearest half point.
         const baseline=predict(p.logs,key,0.5,home,cx.factors);
-        if(!baseline || !Number.isFinite(baseline.mu)) continue;
+        if(!baseline || !Number.isFinite(baseline.mu) || baseline.mu<0.5) continue;
         const line=Math.max(0.5,Math.round(baseline.mu*2)/2);
         candidates=[{line,hit5:hitRate(vals.slice(0,5),line),hit10:hitRate(vals.slice(0,10),line),hit20:hitRate(vals.slice(0,20),line),source:"Model-estimated line"}];
       }
@@ -58,7 +58,8 @@ function buildPicks(){
         const hist20=side==="OVER"?c.hit20.pct:c.hit20.miss/c.hit20.n;
         if(!Number.isFinite(probability) || probability<0.5) continue;
         const injuryFlag=inj&&/questionable|doubtful|day-to-day/i.test(inj.status);
-        const score=probability*0.55+hist*0.25+hist20*0.12+Math.min(role.mins/36,1)*0.08-(injuryFlag?0.12:0);
+        const hist5=side==="OVER"?c.hit5.pct:c.hit5.miss/c.hit5.n;
+        const score=probability*0.20+hist5*0.15+hist*0.35+hist20*0.20+Math.min(role.mins/36,1)*0.10-(injuryFlag?0.12:0);
         picks.push({p,game,opp,home,key,line:c.line,side,probability,pr,h5:c.hit5,h10:c.hit10,h20:c.hit20,selected5:sideRate(c.hit5,side),selected10:sideRate(c.hit10,side),selected20:sideRate(c.hit20,side),source:c.source,book:c.book,role,inj,injuryFlag,score});
       }
     }
@@ -78,7 +79,7 @@ function render(){
  current=buildPicks();
  const lineStamp=LN.updated?`Sportsbook lines updated ${new Date(LN.updated).toLocaleString()}`:"No sportsbook lines available; model-estimated lines are used and are NOT sportsbook offers.";
  const bt=BT&&BT.n?`<div class="pick-note">Historical model evaluation: ${BT.n.toLocaleString()} rolling comparisons · hit rate ${pct(BT.hit_rate)} · Brier ${BT.brier==null?"—":BT.brier} · Log loss ${BT.log_loss==null?"—":BT.log_loss} <span class="mut">(synthetic historical reference lines, not archived sportsbook lines)</span></div>`:"";
- host.innerHTML=`<div class="top-head"><div><div class="eyebrow">DAILY NBA ANALYTICS</div><h2>TOP 10 BEST PICKS TODAY</h2><p>Ranked using historical hit rates, model estimates, minutes and available injury context.</p></div><button id="refreshPicks">Refresh picks</button></div><p class="pick-note">${esc(lineStamp)} · Lineup data is not supplied by the current ESPN feed; role is inferred from recent minutes, not confirmed starter status.</p>${bt}${current.length?current.map(pickCard).join(""):'<div class="pick-empty">No eligible picks meet the current sample-size and probability thresholds. Check that today’s schedule and player data are synced.</div>'}`;
+ host.innerHTML=`<div class="top-head"><div><div class="eyebrow">DAILY NBA ANALYTICS</div><h2>TOP 10 BEST PICKS TODAY</h2><p>Ranked mainly by recent historical hit rates, with model probability, projected stat line, minutes and injury context.</p></div><button id="refreshPicks">Refresh picks</button></div><p class="pick-note">${esc(lineStamp)} · Lineup data is not supplied by the current ESPN feed; role is inferred from recent minutes, not confirmed starter status.</p>${bt}${current.length?current.map(pickCard).join(""):'<div class="pick-empty">No eligible player props have enough recent data or a usable model projection. Check that today’s schedule and player data are synced.</div>'}`;
  document.getElementById("refreshPicks")?.addEventListener("click",render);
  host.querySelectorAll("[data-pick-mate]").forEach(b=>b.onclick=()=>openAnalysis(current[+b.dataset.pickMate],"mate"));
  host.querySelectorAll("[data-pick-h2h]").forEach(b=>b.onclick=()=>openAnalysis(current[+b.dataset.pickH2h],"h2h"));
