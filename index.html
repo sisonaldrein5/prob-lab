@@ -39,7 +39,7 @@ async function load(){
  catch(e){$("sync").textContent="Could not load data files";return}
  const age=D.updated?(Date.now()-new Date(D.updated))/60000:null;
  $("sync").innerHTML=D.updated?`Last sync ${new Date(D.updated).toLocaleString()}${age>90?' <b class="live">· data may be stale</b>':''}${X.injuries&&X.injuries.ok?` · injuries ${new Date(X.injuries.updated).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})}`:' · injuries unavailable'}${LN.updated?` · lines ${new Date(LN.updated).toLocaleString([],{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}`:''}`:"No data synced yet — run sync.py";
- renderGames();renderList();if(sel)renderDetail();if(window.renderTopPicks)renderTopPicks();
+ renderGames();renderList();if(sel)renderDetail();// Top 10 temporarily disabled for performance testing
 }
 function renderGames(){
  if(!G.games.length){$("games").textContent=D.updated?"No games found for yesterday, today or tomorrow.":"No data yet.";return}
