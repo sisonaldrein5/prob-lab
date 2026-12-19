@@ -16,10 +16,10 @@ except ValueError: pass  # unexpected format fails loudly instead of storing not
 games = {str(i): sync.parse_box(box(0, 0, f"2026-11-0{i}T23:00Z", hab="GS" if i % 2 else "NY", aab="NY" if i % 2 else "GS")) for i in range(1, 6)}
 teams, lp, ld = sync.team_context(games); print(teams); assert teams["GSW"]["pace"] > 80
 pl = sync.build_players(games, dt.datetime(2026, 11, 8, tzinfo=dt.timezone.utc)); p1 = next(x for x in pl if x["id"] == 1)
-assert len(p1["logs"]) == 5 and len(p1["logs"][0]) == 12 and p1["logs"][0][0] > p1["logs"][-1][0] and 0 < p1["usg"] < 1
+assert len(p1["logs"]) == 5 and len(p1["logs"][0]) == 13 and p1["logs"][0][0] > p1["logs"][-1][0] and 0 < p1["usg"] < 1
 def ev(i, done, typ=2): return {"id": i, "date": "2026-11-05T00:30Z", "season": {"type": typ}, "status": {"type": {"completed": done}}}
 sync.fetch = lambda url, tries=2: {"events": [ev("1", True), ev("2", True, 1), ev("3", False)]} if "20261105" in url else {"events": [ev("9", True)]}
-k, done, errs = sync.list_days([dt.date(2026, 11, 5), dt.date(2026, 11, 4)], dt.date(2026, 11, 8))
+k, types, done, errs = sync.list_days([dt.date(2026, 11, 5), dt.date(2026, 11, 4)], dt.date(2026, 11, 8))
 assert set(k) == {"1", "9"} and done == ["2026-11-04"] and not errs, (k, done)  # preseason skipped; day with a live game not marked done
 assert list(sync.daterange(dt.date(2026, 10, 30), dt.date(2026, 11, 1))) == [dt.date(2026, 10, 30), dt.date(2026, 10, 31), dt.date(2026, 11, 1)]
 print("sync tests passed")
