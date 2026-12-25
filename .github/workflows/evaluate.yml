@@ -1,0 +1,17 @@
+name: evaluate-model
+on:
+  schedule: [{cron: "30 9 * * *"}]
+  workflow_dispatch:
+permissions: {contents: write}
+concurrency: {group: data-commit, cancel-in-progress: false}
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: "20"}
+      - run: node tools/backtest.js
+      - run: |
+          git config user.name "nba-sync"; git config user.email "sync@users.noreply.github.com"
+          git add data && (git diff --cached --quiet || git commit -m "model evaluation" && git pull --rebase -q && git push)
