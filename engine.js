@@ -275,7 +275,62 @@ function gradeLog(entry, players) {
 }
 const unitProfit = (res, price) => res === "PUSH" ? 0 : res === "WIN" ? (dec(price) - 1) : -1;
 
-const E = {CFG, dec, impl, noVig, evUnit, fmtOdds, logit, sigm, applyCal, fitPlatt, brier, logLoss, calBins, sideHit, seasonStartOf, rateSet, projMinutes, predictV2, splitMate, multiTeammate, meanUsg, classify,
+// ---------- Analyst desk: game scouting reports from synced data only (no lines needed) ----------
+function teamRanks(teams) {
+  const L = Object.entries(teams || {}), rk = (key, asc) => { const m = {}; [...L].sort((a, b) => asc ? a[1][key] - b[1][key] : b[1][key] - a[1][key]).forEach(([t], i) => m[t] = i + 1); return m; };
+  return {pace: rk("pace", false), def: rk("def", true), net: rk("net", false), n: L.length}; // pace 1 = fastest, def 1 = best defence (lowest rating), net 1 = best
+}
+// Teammates who historically gain the most when a given player is out. Effects of different absentees overlap, so they are not additive.
+function beneficiaries(healthy, outs, team) {
+  const best = new Map(), M = (rows, k) => mean(rows.map(l => l[k]));
+  for (const o of outs) for (const p of healthy) {
+    const {w, wo} = splitMate(p.logs, o.p, team); if (w.length < 4 || wo.length < 4) continue;
+    const a = {pts: M(wo, 4), reb: M(wo, 5), ast: M(wo, 6), min: M(wo, 3)}, b = {pts: M(w, 4), reb: M(w, 5), ast: M(w, 6), min: M(w, 3)}, d = {pts: a.pts - b.pts, reb: a.reb - b.reb, ast: a.ast - b.ast, min: a.min - b.min};
+    const pra = d.pts + d.reb + d.ast, shrunk = pra * wo.length / (wo.length + 10), row = {p, out: o, nWith: w.length, nWithout: wo.length, with: b, without: a, delta: d, praDelta: pra, shrunk};
+    if (shrunk >= 1.5 && d.min > -1 && (!best.has(p.id) || best.get(p.id).shrunk < shrunk)) best.set(p.id, row);
+  }
+  return [...best.values()].sort((x, y) => y.shrunk - x.shrunk);
+}
+function softSpots(dvp, tri) { // positions/stats where this defence ranks worst (rank 1 = allows the most) and best
+  const cells = (dvp && dvp[tri]) || {}, L = [];
+  for (const [pos, c] of Object.entries(cells)) if (c.n >= 8 && c.r) for (const k of ["PTS", "REB", "AST", "FG3"]) if (c.r[k] != null) L.push({pos, k, r: c.r[k], v: c.v[k], of: c.of});
+  L.sort((a, b) => a.r - b.r); return {soft: L.slice(0, 2).filter(x => x.r <= Math.ceil(x.of / 4)), tough: L.slice(-1).filter(x => x.r > x.of - Math.ceil(x.of / 4))};
+}
+function formWatch(healthy) { // recent PTS+REB+AST (L5) against the L20 baseline
+  const f = l => l[4] + l[5] + l[6], hot = [], cold = [];
+  for (const p of healthy) { if (avgMin(p, 10) < 22 || p.logs.length < 15) continue; const l5 = mean(p.logs.slice(0, 5).map(f)), l20 = mean(p.logs.slice(0, 20).map(f)), d = l5 - l20;
+    const r = {p, l5, l20, d, pct: l20 > 0 ? d / l20 : 0}; if (r.pct >= 0.15 && d >= 3) hot.push(r); else if (r.pct <= -0.15 && d <= -3) cold.push(r); }
+  return {hot: hot.sort((a, b) => b.d - a.d).slice(0, 2), cold: cold.sort((a, b) => a.d - b.d).slice(0, 1)};
+}
+// env: {players, games, day, injuries, teams, lgPace, lgDef, dvp}
+function analystReport(env) {
+  const R = teamRanks(env.teams), inj = indexInjuries(env.injuries, env.players), N = R.n, fx = (x, d = 1) => x == null ? "n/a" : x.toFixed(d), out = [];
+  const games = (env.games || []).filter(g => g.status === 1 && (g.day ?? 0) === (env.day ?? 0));
+  for (const g of games) {
+    const sides = ["away", "home"].map(sd => {
+      const tri = g[sd].tri, opp = g[sd === "home" ? "away" : "home"].tri, roster = env.players.filter(p => p.team === tri && p.logs.length >= 10), outs = [], healthy = [], questionable = [];
+      for (const p of roster) { const i = inj.get(p); if (i && (i.cls === "out" || i.cls === "doubtful")) outs.push({p, id: p.id, name: p.name, status: i.status, detail: i.detail, min: avgMin(p, 10), ppg: mean(p.logs.slice(0, 10).map(l => l[4]))}); else { healthy.push(p); if (i && i.cls === "questionable") questionable.push({p, name: p.name, status: i.status, detail: i.detail}); } }
+      outs.sort((a, b) => b.min - a.min); const t = (env.teams || {})[tri] || null;
+      return {tri, opp, home: sd === "home", pace: t && t.pace, def: t && t.def, net: t && t.net, paceRank: R.pace[tri], defRank: R.def[tri], netRank: R.net[tri], outs, questionable,
+        beneficiaries: beneficiaries(healthy.filter(p => avgMin(p, 10) >= 15), outs.filter(o => o.min >= 15), tri).slice(0, 4), form: formWatch(healthy), spots: softSpots(env.dvp, tri)};
+    });
+    const [A_, H] = sides, hasP = A_.pace != null && H.pace != null, proj = hasP ? (A_.pace + H.pace) / 2 : null, diff = hasP && env.lgPace ? proj - env.lgPace : null, takes = [];
+    if (hasP) takes.push(`Pace: ${A_.tri} plays at ${fx(A_.pace)} possessions (#${A_.paceRank} of ${N}) and ${H.tri} at ${fx(H.pace)} (#${H.paceRank}), so I project about ${fx(proj)} vs the league's ${fx(env.lgPace)}: ${diff > 1 ? "a faster-than-average game, which lifts counting-stat volume for both sides" : diff < -1 ? "a slower-than-average game, which trims counting-stat volume" : "an average-paced game"}.`);
+    if (A_.def != null && H.def != null) takes.push(`Defence: ${H.tri} rates ${fx(H.def)} points allowed per 100 (#${H.defRank}, lower is better) and ${A_.tri} rates ${fx(A_.def)} (#${A_.defRank}). ${H.defRank + 8 <= A_.defRank ? H.tri + " has the clear defensive edge." : A_.defRank + 8 <= H.defRank ? A_.tri + " has the clear defensive edge." : "Neither defence has a large edge."}`);
+    for (const s of sides) {
+      if (!inj.ok) { takes.push("Injury feed unavailable, so absences are not factored in."); break; }
+      const key = s.outs.filter(o => o.min >= 20);
+      takes.push(key.length ? `${s.tri} is without ${key.map(o => `${o.name} (${o.status}, ${fx(o.min, 0)} min, ${fx(o.ppg)} PPG)`).join(", ")}.` : `${s.tri} has no rotation absences listed${s.questionable.length ? "; questionable: " + s.questionable.map(q => q.name).join(", ") : ""}.`);
+      const b = s.beneficiaries[0]; if (b) takes.push(`Biggest beneficiary: ${b.p.name} averages ${fx(b.without.pts + b.without.reb + b.without.ast)} PTS+REB+AST in ${b.nWithout} games without ${b.out.name} vs ${fx(b.with.pts + b.with.reb + b.with.ast)} in ${b.nWith} with him (${fx(b.without.min, 0)} vs ${fx(b.with.min, 0)} min).`);
+    }
+    out.push({id: g.id, date: g.date, startUTC: g.startUTC, away: A_, home: H, projPace: proj, paceDiff: diff, paceTag: diff == null ? null : diff > 1 ? "Fast" : diff < -1 ? "Slow" : "Average", takes, keyOuts: sides.reduce((n, s) => n + s.outs.filter(o => o.min >= 20).length, 0)});
+  }
+  const allB = out.flatMap(g => [g.away, g.home].flatMap(s => s.beneficiaries.map(b => ({...b, team: s.tri, opp: s.opp, home: s.home, gameId: g.id})))).sort((a, b) => b.shrunk - a.shrunk).slice(0, 8);
+  const byPace = out.filter(g => g.projPace != null).sort((a, b) => b.projPace - a.projPace);
+  return {games: out, board: {beneficiaries: allB, fastest: byPace[0] || null, slowest: byPace.length > 1 ? byPace[byPace.length - 1] : null}, injuriesOk: inj.ok, injuriesUpdated: inj.updated};
+}
+
+const E = {analystReport, teamRanks, beneficiaries, softSpots, formWatch, CFG, dec, impl, noVig, evUnit, fmtOdds, logit, sigm, applyCal, fitPlatt, brier, logLoss, calBins, sideHit, seasonStartOf, rateSet, projMinutes, predictV2, splitMate, multiTeammate, meanUsg, classify,
   indexInjuries, lineupInfo, buildCandidates, rankPicks, withoutAnalysis, h2hAnalysis, gradeLog, unitProfit, shop, avgMin, firstOn, gameSet};
 if (typeof module !== "undefined" && module.exports) module.exports = E; else root.E = E;
 })(typeof window !== "undefined" ? window : globalThis, _stats);

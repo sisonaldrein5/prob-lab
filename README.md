@@ -27,6 +27,7 @@ Data source: ESPN public JSON feeds (no key, no installs). NBA.com blocks GitHub
 | Prediction history (picks recorded before tip-off, graded later) | `tools/snapshot.js` -> `data/history.json` |
 | All-bookmaker lines, both sides, line movement | `lines.py` -> `data/lines.json`, `data/lines_history.json` |
 | Starter flags, per-game usage, team per game, lineups, older matchups | `sync.py` -> `players.json`, `lineups.json`, `h2h.json` |
+| **Analyst Desk**: per-game scouting report (pace, defence, injuries, position soft spots, form) and a board of who gains most when a teammate sits. Needs no sportsbook lines | `engine.js` (`analystReport`), `app.js` |
 | Compare, Watchlist, Evaluation, History tabs, dark/neon theme, mobile layout | `index.html`, `app.js` |
 
 The original Explorer is untouched (tab "Explorer"); `stats.js` only gained extra exports.

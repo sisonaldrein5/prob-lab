@@ -21,7 +21,7 @@ async function onData() {
   const [lu, lh, hi, cal, bt] = await Promise.all([jget("data/lineups.json"), jget("data/lines_history.json"), jget("data/history.json"), first ? jget("data/calibration.json") : null, first ? jget("data/backtest.json") : null]);
   A.x.lineups = lu || {games: {}}; A.x.lineHist = lh || {history: {}}; A.x.hist = hi || A.x.hist; if (first) { A.x.cal = cal; A.x.bt = bt; }
   const sig = [D.updated, G.updated, X.updated, LN.updated, A.x.lineups.updated, A.x.lineHist.updated, A.day, A.x.hist && A.x.hist.updated].join("|");
-  if (sig !== A.sig) { A.sig = sig; compute(); renderPicks(); renderWatch(); renderHistory(); if (A.tab === "compare") renderCompare(); }
+  if (sig !== A.sig) { A.sig = sig; compute(); renderPicks(); renderAnalyst(); renderWatch(); renderHistory(); if (A.tab === "compare") renderCompare(); }
   else $("fresh") && refreshFresh();
   if (first) { renderEval(); renderCompare(); }
 }
@@ -31,6 +31,7 @@ function compute() {
   A.cands = LN.updated && D.players.length ? E.buildCandidates({players: D.players, games: G.games || [], day: A.day, lines: LN.lines, hist: A.x.lineHist.history, injuries: X.injuries, teams: X.teams, lgDef: X.lgDef, dvp: X.dvp,
     lineups: A.x.lineups, cal: A.x.cal, season: D.season, now: new Date(), scoreDate: G.scoreDate || X.scoreDate, linesUpdated: LN.updated}) : [];
   A.picks = E.rankPicks(A.cands);
+  A.report = D.players.length ? E.analystReport({players: D.players, games: G.games || [], day: A.day, injuries: X.injuries, teams: X.teams, lgPace: X.lgPace, lgDef: X.lgDef, dvp: X.dvp}) : null;
 }
 function freshHTML() {
   const lu = A.x.lineups, slate = (G.games || []).filter(g => g.status === 1 && (g.day ?? 0) === A.day), conf = slate.filter(g => lu.games && lu.games[g.id]).length;
@@ -46,7 +47,7 @@ document.getElementById("tabs").onclick = e => { const b = e.target.closest("but
 function setTab(t) {
   A.tab = t; document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
   document.querySelectorAll(".view").forEach(v => v.classList.toggle("on", v.id === "v-" + t)); window.scrollTo(0, 0);
-  if (t === "compare") renderCompare(); if (t === "watch") renderWatch(); if (t === "eval") renderEval(); if (t === "history") renderHistory();
+  if (t === "analyst") renderAnalyst(); if (t === "compare") renderCompare(); if (t === "watch") renderWatch(); if (t === "eval") renderEval(); if (t === "history") renderHistory();
 }
 
 // ---------- Top 10 ----------
@@ -103,7 +104,7 @@ function renderPicks() {
   let body;
   if (!D.players.length) body = `<div class="empty"><h3>No data yet</h3>Run <code>python sync.py</code> (or the “sync-nba-data” workflow) first.</div>`;
   else if (!slate.length) body = `<div class="empty"><h3>No upcoming games on this day</h3>Games that have started or finished are excluded because their lines are closed.</div>`;
-  else if (!LN.updated) body = `<div class="empty"><h3>No sportsbook lines on file</h3>The Top 10 only ranks props that have a <b>real sportsbook line</b>; it never makes lines up. Add the <code>SGO_API_KEY</code> repository secret and run the “fetch-prop-lines” workflow (see README). Meanwhile, the Explorer tab works with manual lines.</div>`;
+  else if (!LN.updated) body = `<div class="empty"><h3>No sportsbook lines on file</h3>The Top 10 only ranks props that have a <b>real sportsbook line</b>; it never makes lines up. Add the <code>SGO_API_KEY</code> repository secret and run the “fetch-prop-lines” workflow (see README). Meanwhile, the <b>Analyst Desk</b> tab already works without lines: pace, defence, injuries and who benefits from each absence.</div>`;
   else if (!A.picks.length) body = `<div class="empty"><h3>No reliable picks right now</h3>${A.cands.length ? `${A.cands.length} line/side combinations were checked, but none cleared the reliability bar` : "No lines matched today's players"} (≥${E.CFG.minLogs} games, ≥${E.CFG.minExpMin} projected minutes, model probability ≥${E.CFG.minProb * 100}% and a supportive hit-rate history, player not out/doubtful). The list is never padded to 10.<br>Lines cover: ${[...new Set(Object.keys(LN.lines).map(k => k.split("|")[1]))].join(", ") || "nothing"}.</div>`;
   else body = `<div class="picks">${A.picks.map(card).join("")}</div>${A.picks.length < 10 ? `<div class="note">Only ${A.picks.length} reliable opportunit${A.picks.length === 1 ? "y" : "ies"} found; the list is not padded to 10.</div>` : ""}`;
   root.innerHTML = `<div class="hero"><h2>TOP 10 <span>BEST PICKS</span> ${A.day ? "TOMORROW" : "TODAY"}</h2>${seg}</div><div class="fresh" id="fresh">${freshHTML()}</div>
@@ -164,7 +165,7 @@ function renderWithout() {
    ${warn ? `<div class="warn"><b>${esc(warn)}.</b> Treat these averages as anecdotes, not evidence.</div>` : ""}
    ${cmpTable([`Without ${esc(mate.name.split(" ").slice(-1)[0])}`, "With him", "Difference"], rows)}
    <h4 style="margin:14px 0 4px">Last ${tagged.length} qualifying games (without ${esc(mate.name)}${M.view === "iso" ? ", no other rotation player out" : ""})</h4>${tagged.length ? logRows(tagged, c.prop, line, side, {h: "Other rotation players absent", f: r => r.others.length ? esc(r.others.join(", ")) : "—"}) : `<span class="mut">No qualifying games.</span>`}
-   <p class="note">“Without” = ${esc(mate.name)} has no box-score minutes in a game ${esc(p.name)} played, counted only from the first game ${esc(mate.name)} appears for ${p.team}, so earlier teams are not mixed in. Rotation = ${p.team} players averaging 18+ minutes${wa.rotation.length ? " (" + esc(wa.rotation.join(", ")) + ")" : ""}. Absences can be injury, rest or a coach’s decision, and rosters/roles change over a season. This is historical data; the model estimate for tonight is ${pct(c.pCal)} (${c.side}).</p>`);
+   <p class="note">“Without” = ${esc(mate.name)} has no box-score minutes in a game ${esc(p.name)} played, counted only from the first game ${esc(mate.name)} appears for ${p.team}, so earlier teams are not mixed in. Rotation = ${p.team} players averaging 18+ minutes${wa.rotation.length ? " (" + esc(wa.rotation.join(", ")) + ")" : ""}. Absences can be injury, rest or a coach’s decision, and rosters/roles change over a season. This is historical data${c.ref ? `; the line ${line} is a reference (recent average), not a sportsbook line.` : `; the model estimate for tonight is ${pct(c.pCal)} (${c.side}).`}</p>`);
   wireWithout();
 }
 function wireWithout() {
@@ -273,4 +274,39 @@ function renderHistory() {
    <div class="filters"><label>Status<select id="hst"><option value="">All</option>${["pending", "graded", "void"].map(s => `<option ${F.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></label><label>Prop<select id="hpr"><option value="">All</option>${Object.keys(PROPS).map(k => `<option ${F.prop === k ? "selected" : ""}>${k}</option>`).join("")}</select></label></div>
    ${L.length ? `<div class="tbl"><table><tr><th>Date</th><th>Player</th><th>Pick</th><th class="n">Price</th><th class="n">Model</th><th>Result</th><th class="n">Actual</th><th class="n">Units</th><th>Recorded</th></tr>${L.slice(0, 300).map(x => `<tr><td>${x.date}</td><td>${esc(x.name)} <small class="mut">${x.team} ${x.home ? "vs" : "@"} ${x.opp}</small></td><td>${x.side.toUpperCase()} ${x.line} ${x.prop}</td><td class="n">${E.fmtOdds(x.price)}</td><td class="n">${pct(x.pModel)}</td><td class="${x.result === "WIN" ? "HIT" : x.result === "LOSS" ? "MISS" : "PUSH"}">${x.result || "pending"}</td><td class="n">${x.actual ?? "—"}</td><td class="n">${x.profit == null ? "—" : sgn(x.profit, 2)}</td><td class="mut">${fdt(x.recordedAt)}</td></tr>`).join("")}</table></div>` : `<div class="empty"><h3>No tracked picks yet</h3>Once sportsbook lines are syncing, the Top picks are recorded here automatically before each game and graded afterwards.</div>`}`;
   const s = $("hst"), p = $("hpr"); if (s) s.onchange = () => { A.hf.status = s.value; renderHistory(); }; if (p) p.onchange = () => { A.hf.prop = p.value; renderHistory(); };
+}
+
+// ---------- Analyst Desk ----------
+function openBeneficiary(pid, mateId) { // reuse the WITHOUT TEAMMATE modal with a clearly-labelled reference line (recent average), never a sportsbook line
+  const p = playerById(pid); if (!p) return; const t = todayOpp(p.team) || {}, line = Math.floor(mean(p.logs.slice(0, 20).map(l => l[4]))) + 0.5;
+  const mate = playerById(mateId);
+  openWithout({id: "ref|" + pid, ref: true, pid, name: p.name, team: p.team, opp: t.opp || "—", home: !!t.home, prop: "PTS", side: "over", line, pCal: null, outs: mate ? [{id: mate.id, name: mate.name, status: "Out"}] : [], mates: []});
+}
+function teamPanel(s) {
+  const ft = x => x == null ? "n/a" : f1(x), tag = (c, t) => `<span class="chip ${c}">${t}</span>`;
+  return `<div class="stage"><h4>${s.tri} ${s.home ? "(home)" : "(away)"}</h4>
+   <div class="hh">${s.pace != null ? `<span class="chip"><small>Pace</small> <b>${ft(s.pace)}</b> #${s.paceRank}</span><span class="chip"><small>Def rtg</small> <b>${ft(s.def)}</b> #${s.defRank}</span><span class="chip"><small>Net</small> <b>${sgn(s.net)}</b> #${s.netRank}</span>` : '<span class="mut">Team ratings unavailable</span>'}</div>
+   <h4 style="margin-top:10px">Out / doubtful</h4>${s.outs.length ? s.outs.map(o => `<div>${esc(o.name)} <span class="MISS">${esc(o.status)}</span> <small class="mut">${f1(o.min)} min · ${f1(o.ppg)} PPG${o.detail ? " · " + esc(o.detail.slice(0, 70)) : ""}</small></div>`).join("") : '<span class="mut">None listed.</span>'}
+   ${s.questionable.length ? `<div class="note">Questionable: ${s.questionable.map(q => esc(q.name)).join(", ")}</div>` : ""}
+   <h4 style="margin-top:10px">Who gains when they sit <small class="mut">(PTS+REB+AST, historical)</small></h4>${s.beneficiaries.length ? `<div class="tbl"><table><tr><th>Player</th><th>Without</th><th class="n">Δ P+R+A</th><th class="n">Δ min</th><th class="n">Games w/o · with</th><th></th></tr>${s.beneficiaries.map(b => `<tr><td>${esc(b.p.name)}</td><td>${esc(b.out.name)}</td><td class="n HIT">${sgn(b.praDelta)}</td><td class="n ${b.delta.min >= 0 ? "HIT" : "MISS"}">${sgn(b.delta.min)}</td><td class="n">${b.nWithout} · ${b.nWith}${b.nWithout < 8 ? " ⚠" : ""}</td><td><button class="btn sec" data-ben="${b.p.id}" data-mate="${b.out.id}">Detail</button></td></tr>`).join("")}</table></div>` : '<span class="mut">No teammate has a meaningful, sufficiently-sampled gain (needs 4+ games with and without).</span>'}
+   <h4 style="margin-top:10px">Form (L5 vs L20 PTS+REB+AST)</h4>${s.form.hot.length || s.form.cold.length ? [...s.form.hot.map(x => `${tag("g", "HOT")} ${esc(x.p.name)} <small class="mut">${f1(x.l5)} vs ${f1(x.l20)}</small>`), ...s.form.cold.map(x => `${tag("r", "COLD")} ${esc(x.p.name)} <small class="mut">${f1(x.l5)} vs ${f1(x.l20)}</small>`)].map(x => `<div>${x}</div>`).join("") : '<span class="mut">No standout form swings.</span>'}
+   <h4 style="margin-top:10px">${s.tri} defence by position</h4>${s.spots.soft.length || s.spots.tough.length ? [...s.spots.soft.map(x => `<div>${tag("g", "SOFT")} allows #${x.r}-most ${x.k} to ${x.pos} <small class="mut">${f1(x.v)} per game</small></div>`), ...s.spots.tough.map(x => `<div>${tag("r", "TOUGH")} #${x.r} of ${x.of} in ${x.k} allowed to ${x.pos}</div>`)].join("") : '<span class="mut">No extreme position matchups.</span>'}</div>`;
+}
+function renderAnalyst() {
+  const r = $("analystRoot"), R = A.report; if (!r) return;
+  const seg = `<span class="seg"><button data-aday="0" class="${A.day === 0 ? "on" : ""}">Today</button><button data-aday="1" class="${A.day === 1 ? "on" : ""}">Tomorrow</button></span>`;
+  let body;
+  if (!R) body = '<div class="empty"><h3>No data yet</h3>Run the sync workflow first.</div>';
+  else if (!R.games.length) body = '<div class="empty"><h3>No upcoming games on this day</h3>Try the other day. Games that have started or finished are not scouted.</div>';
+  else {
+    const B = R.board, bd = B.beneficiaries.length ? `<div class="card"><h2>Analyst’s board: biggest beneficiaries of today’s absences</h2><div class="tbl"><table><tr><th>Player</th><th>Team</th><th>Absent teammate</th><th class="n">Δ P+R+A</th><th class="n">Δ min</th><th class="n">Games w/o · with</th><th></th></tr>${B.beneficiaries.map(b => `<tr><td>${esc(b.p.name)}</td><td>${b.team} ${b.home ? "vs" : "@"} ${b.opp}</td><td>${esc(b.out.name)} <small class="mut">${esc(b.out.status)}</small></td><td class="n HIT">${sgn(b.praDelta)}</td><td class="n ${b.delta.min >= 0 ? "HIT" : "MISS"}">${sgn(b.delta.min)}</td><td class="n">${b.nWithout} · ${b.nWith}${b.nWithout < 8 ? " ⚠" : ""}</td><td><button class="btn sec" data-ben="${b.p.id}" data-mate="${b.out.id}">Detail</button></td></tr>`).join("")}</table></div>
+      <div class="note">Δ = average without the absent player minus average with him, over games both were on the same team. ⚠ = fewer than 8 games without him. Effects of different absentees overlap and are not additive; a long absence is already partly in a player’s recent numbers. Not a projection, and not a bet.</div></div>` : "";
+    body = `<div class="grid"><div class="k"><small>Games scouted</small><b>${R.games.length}</b></div><div class="k"><small>Fastest projected pace</small><b>${B.fastest ? B.fastest.away.tri + "@" + B.fastest.home.tri + " " + f1(B.fastest.projPace) : "—"}</b></div><div class="k"><small>Slowest projected pace</small><b>${B.slowest ? B.slowest.away.tri + "@" + B.slowest.home.tri + " " + f1(B.slowest.projPace) : "—"}</b></div><div class="k"><small>Rotation absences</small><b>${R.games.reduce((n, g) => n + g.keyOuts, 0)}</b></div></div>${bd}
+    ${R.games.map(g => `<section class="gm"><div class="hero"><h3>${g.away.tri} @ ${g.home.tri} <small class="mut">${ftm(g.startUTC)}</small></h3><div class="hh">${g.paceTag ? `<span class="chip ${g.paceTag === "Fast" ? "g" : g.paceTag === "Slow" ? "c" : ""}">${g.paceTag} pace ${f1(g.projPace)}</span>` : ""}${g.keyOuts ? `<span class="chip y">${g.keyOuts} rotation absence${g.keyOuts > 1 ? "s" : ""}</span>` : ""}</div></div>
+      <ul class="takes">${g.takes.map(t => `<li>${esc(t)}</li>`).join("")}</ul><div class="two">${teamPanel(g.away)}${teamPanel(g.home)}</div></section>`).join("")}`;
+  }
+  r.innerHTML = `<div class="hero"><h2>ANALYST <span>DESK</span></h2>${seg}</div><div class="fresh"><span>Player stats: <b>${ago(D.updated)}</b></span><span>Injuries: <b class="${R && !R.injuriesOk ? "stale" : ""}">${R && R.injuriesOk ? ago(R.injuriesUpdated) : "unavailable"}</b></span><span>Team ratings: <b>${ago(X.updated)}</b></span></div>
+   <div class="legend"><b>Written by the model, from synced data only.</b> Every sentence below is generated from real pace, defence, injury and game-log numbers, with sample sizes shown; nothing needs sportsbook lines. It describes what happened before and who is out; it does not predict a result. Confirm injuries and lineups before tip-off.</div>${body}`;
+  r.querySelectorAll("[data-aday]").forEach(b => b.onclick = () => { A.day = +b.dataset.aday; A.dayUser = true; A.sig = ""; compute(); renderAnalyst(); renderPicks(); });
+  r.querySelectorAll("[data-ben]").forEach(b => b.onclick = () => openBeneficiary(+b.dataset.ben, +b.dataset.mate));
 }
