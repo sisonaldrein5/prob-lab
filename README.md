@@ -40,3 +40,7 @@ The original Explorer is untouched (tab "Explorer"); `stats.js` only gained extr
 * **Teammate analysis** counts a game "without" a teammate when he has no box-score minutes, starting from his first game for that team. It cannot tell injury from rest, and the "Isolated" view removes games where another 18+ minute teammate was also absent. Multiple absences are modelled one after another, each inside the games where the previous ones were also out, and discounted by the share already present in the recent sample.
 * **Head-to-head** uses `players.json` (80 games) plus `h2h.json` (older games, loaded only when the button is used). Role changes, other-team games and tiny samples are flagged; "comparable minutes only" filters them.
 * No secrets are in frontend code; only the GitHub Actions secret `SGO_API_KEY` is used, server-side.
+
+## Pick explanations and line diagnostics
+* Every Top 10 card and every row of "Daily recommendations & best statistical edges" has **WHY THIS PICK / WHY**: a scorecard of 7 factors (history, minutes and role, opponent rank allowed by position, game pace, head-to-head, teammates and availability, price) with the numbers behind each, direction-aware for OVER and UNDER (`analysis()` in `engine.js`).
+* `lines.py` now writes `data/lines_status.json` on every run (success or failure) and the site shows it: HTTP errors, "0 games returned", "games returned but no player props", unrecognised stat ids. If the Top 10 is empty, that message tells you why.

@@ -71,25 +71,51 @@ def update_history(hist, lines, ts, now=None):
         hist[key] = [x for x in L if x[0] >= cutoff][-HISTORY_MAX:] or [pt]
     return hist
 
-def main():
-    key = os.environ.get("SGO_API_KEY")
-    if not key: print("SGO_API_KEY not set; skipping (lines stay manual)"); return
-    q = {"apiKey": key, "leagueID": "NBA", "oddsAvailable": "true", "limit": "20", "oddIDs": os.environ.get("SGO_ODDIDS") or DEFAULT_ODDIDS}
-    raw = json.load(urllib.request.urlopen(f"https://api.sportsgameodds.com/v2/events?{urllib.parse.urlencode(q)}", timeout=60))
-    now, lines, unknown = dt.datetime.now(dt.timezone.utc), {}, set()
-    for ev in raw.get("data", []):
+def build(raw, now):
+    """Parse an API response into (lines, status). Pure function so it can be tested."""
+    lines, unknown, events, started, per_stat = {}, set(), 0, 0, {}
+    for ev in (raw or {}).get("data", []) or []:
+        events += 1
         st = ((ev.get("status") or {}).get("startsAt")) or ""
         try:
-            if dt.datetime.fromisoformat(st.replace("Z", "+00:00")) < now: continue  # skip games already started
+            if dt.datetime.fromisoformat(st.replace("Z", "+00:00")) < now: started += 1; continue  # game already started
         except ValueError: pass
         lines.update(parse_event(ev, unknown))
-    if unknown: print("unmapped stat ids:", sorted(unknown))
+    for k in lines: per_stat[k.split("|")[1]] = per_stat.get(k.split("|")[1], 0) + 1
+    return lines, {"events": events, "startedSkipped": started, "markets": len(lines), "byStat": per_stat, "unmappedStatIds": sorted(x for x in unknown if x)}
+
+def write_status(ok, now, message, extra=None):
+    json.dump({"updated": now.isoformat(timespec="seconds"), "ok": ok, "message": message, **(extra or {})}, open("data/lines_status.json", "w"), separators=(",", ":"))
+
+def main():
+    now = dt.datetime.now(dt.timezone.utc)
+    key = os.environ.get("SGO_API_KEY")
+    if not key: print("SGO_API_KEY not set; skipping (lines stay manual)"); write_status(False, now, "SGO_API_KEY secret is not visible to the workflow (check the name and that it is a repository secret)"); return
+    q = {"apiKey": key, "leagueID": "NBA", "oddsAvailable": "true", "limit": "20", "oddIDs": os.environ.get("SGO_ODDIDS") or DEFAULT_ODDIDS}
+    try:
+        raw = json.load(urllib.request.urlopen(f"https://api.sportsgameodds.com/v2/events?{urllib.parse.urlencode(q)}", timeout=60))
+    except urllib.error.HTTPError as e:
+        body = ""
+        try: body = e.read().decode("utf8", "replace")[:300].replace(key, "***")
+        except Exception: pass
+        msg = f"HTTP {e.code} from SportsGameOdds: {body or e.reason}" + (" (check the key; if SGO_ODDIDS is set, a stat name may be wrong. Delete that variable to use the safe default)" if e.code in (400, 401, 403) else "")
+        print(msg); write_status(False, now, msg); return
+    except Exception as e:
+        msg = f"Request failed: {type(e).__name__}: {str(e)[:200]}".replace(key, "***"); print(msg); write_status(False, now, msg); return
+    if isinstance(raw, dict) and raw.get("success") is False:
+        msg = "API said: " + str(raw.get("error") or raw.get("message") or raw)[:300]; print(msg); write_status(False, now, msg); return
+    lines, st = build(raw, now)
+    if st["unmappedStatIds"]: print("unmapped stat ids:", st["unmappedStatIds"])
     if lines:  # never overwrite good data with an empty result
         ts = now.isoformat(timespec="seconds")
         json.dump({"updated": ts, "source": "SportsGameOdds", "lines": lines}, open("data/lines.json", "w"), separators=(",", ":"))
         try: hist = json.load(open("data/lines_history.json")).get("history", {})
         except Exception: hist = {}
         json.dump({"updated": ts, "history": update_history(hist, lines, ts, now)}, open("data/lines_history.json", "w"), separators=(",", ":"))
-    print(f"ok: {len(lines)} lines")
+        write_status(True, now, f"{len(lines)} player-prop markets from {st['events']} games", st)
+    else:
+        why = "the API returned no games" if st["events"] == 0 else "every returned game had already started" if st["events"] == st["startedSkipped"] else "games came back but contained no player props for the requested stats (props are usually posted a few hours before tip-off, and not every plan includes every market)"
+        write_status(False, now, "No lines saved: " + why, st)
+    print(f"ok: {len(lines)} lines ({st['events']} games, {st['startedSkipped']} already started)")
 
 if __name__ == "__main__": main()

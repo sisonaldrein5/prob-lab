@@ -172,6 +172,7 @@ function reasonsFor(c) {
 function buildCandidates(env) {
   const out = [], season = seasonStartOf(env.season), lines = env.lines || {}, inj = indexInjuries(env.injuries, env.players), now = env.now ? +new Date(env.now) : Date.now();
   const sel = (env.games || []).filter(g => g.status === 1 && (g.day ?? 0) === (env.day ?? 0));
+  const RK = teamRanks(env.teams), dvpLg = (pos, k) => { const v = Object.values(env.dvp || {}).map(d => d[pos] && d[pos].v && d[pos].v[k]).filter(x => x != null); return v.length ? mean(v) : null; };
   const dvpOf = (opp, p, k) => { const d = env.dvp && env.dvp[opp], c = d && p.pos && d[p.pos]; return c && c.r && c.r[k] != null ? {r: c.r[k], of: c.of, v: c.v[k]} : null; };
   for (const g of sel) for (const sd_ of ["home", "away"]) {
     const team = g[sd_].tri, opp = g[sd_ === "home" ? "away" : "home"].tri, home = sd_ === "home", roster = env.players.filter(p => p.team === team && p.logs.length >= 10);
@@ -192,7 +193,9 @@ function buildCandidates(env) {
         const model = predictV2(logs, prop, line, home, cx, env.cal); if (!model) continue; model.normal = !!PROPS[prop].normal;
         const raw = predictV2(logs, prop, line, home, cx, null);
         const nv = noVig(entry.over, entry.under), vals20 = logs.slice(0, 20).map(f), avg20 = mean(vals20), sd20 = sd(vals20), expMin = model.mProj * mt.minF;
-        const hv = logs.filter(l => l[1] === opp).map(f);
+        const hrows = logs.filter(l => l[1] === opp), hv = hrows.map(f), seasonRows = season ? logs.filter(l => l[0] >= season) : [];
+        const trend = {min5: mean(logs.slice(0, 5).map(l => l[3])), min20: mean(logs.slice(0, 20).map(l => l[3])), avg5: mean(logs.slice(0, 5).map(f)), avg10: mean(logs.slice(0, 10).map(f)), season: seasonRows.length ? mean(seasonRows.map(f)) : null, seasonN: seasonRows.length};
+        const oppT = (env.teams || {})[opp], oppDef = oppT ? {rank: RK.def[opp], v: oppT.def, pace: oppT.pace, paceRank: RK.pace[opp], of: RK.n} : null;
         const move = (env.hist && env.hist[key]) || null, mv = move && move.length > 1 ? {open: move[0], cur: move[move.length - 1], n: move.length} : null;
         const dv = dvpOf(opp, p, prop), mf = cx.filter(x => /pace|defense/i.test(x.name)).reduce((a, x) => a * x.f, 1);
         for (const side of ["over", "under"]) {
@@ -215,7 +218,7 @@ function buildCandidates(env) {
             price, otherPrice: side === "over" ? entry.under : entry.over, implied, vigRemoved: nv.vigRemoved, margin: nv.margin, edge, ev, pModel: pr, pCal: pc, push: model.push, mu: model.mu, sd: model.sd, conf: model.conf, n: logs.length,
             hist, avg20, sd20, cv: sd20 / Math.max(avg20, 0.1), expMin, mSd: model.mSd, lineup, avail: inf ? {status: inf.status, cls: inf.cls, detail: inf.detail} : {status: inj.ok ? "No injury listed" : "Unknown", cls: inj.ok ? "healthy" : "unknown"},
             mates: mt.mates, outs: outs.map(o => ({id: o.p.id, name: o.p.name, status: o.status, min: avgMin(o.p, 10)})), factors: cx, h2h, dvp: dv, shop: shop(entry, model, side, env.cal), move: mv, lineUpdated: env.linesUpdated || null,
-            usg: p.usg, pos: p.pos, histBlend, score, flags, hasLine: true};
+            usg: p.usg, pos: p.pos, histBlend, score, flags, hasLine: true, trend, oppDef, dvpLg: dv ? dvpLg(p.pos, prop) : null, h2hS: {n: hv.length, mean: hv.length ? mean(hv) : null, min: hrows.length ? mean(hrows.map(l => l[3])) : null}};
           if (dv) { const top = dv.r <= Math.ceil(dv.of / 3), low = dv.r > dv.of - Math.ceil(dv.of / 3); if ((side === "over" && top) || (side === "under" && low)) c.dvpNote = `${opp} ranks #${dv.r} of ${dv.of} in ${prettyProp(prop).toLowerCase()} allowed to ${p.pos}s.`; }
           c.reasons = reasonsFor(c);
           c.reliable = c.n >= CFG.minLogs && expMin >= CFG.minExpMin && pc >= CFG.minProb && histBlend >= CFG.minHist;
@@ -330,7 +333,55 @@ function analystReport(env) {
   return {games: out, board: {beneficiaries: allB, fastest: byPace[0] || null, slowest: byPace.length > 1 ? byPace[byPace.length - 1] : null}, injuriesOk: inj.ok, injuriesUpdated: inj.updated};
 }
 
-const E = {analystReport, teamRanks, beneficiaries, softSpots, formWatch, CFG, dec, impl, noVig, evUnit, fmtOdds, logit, sigm, applyCal, fitPlatt, brier, logLoss, calBins, sideHit, seasonStartOf, rateSet, projMinutes, predictV2, splitMate, multiTeammate, meanUsg, classify,
+// ---------- Analyst explanation: why this pick, factor by factor, with the numbers behind each ----------
+function analysis(c) {
+  const over = c.side === "over", ord = c.side.toUpperCase(), P = prettyProp(c.prop), fx = (x, d = 1) => x == null ? "n/a" : x.toFixed(d), pc = x => x == null ? "n/a" : Math.round(x * 100) + "%", sg = (x, d = 1) => (x >= 0 ? "+" : "") + x.toFixed(d);
+  const ordn = n => n + (n % 100 >= 11 && n % 100 <= 13 ? "th" : ({1: "st", 2: "nd", 3: "rd"})[n % 10] || "th"), F = [], h = c.hist, st = (good, bad) => good ? "for" : bad ? "against" : "neutral";
+  // 1 history
+  { const gap = c.avg20 - c.line, tr = c.trend; let t = `Cleared ${c.side} ${c.line} in ${h.l5.hit}/${h.l5.n} of the last 5, ${h.l10.hit}/${h.l10.n} of the last 10, ${h.l20.hit}/${h.l20.n} of the last 20${h.l40.n >= 30 ? `, ${h.l40.hit}/${h.l40.n} of the last 40` : ""}${h.season.n ? ` and ${h.season.hit}/${h.season.n} this season` : ""}. `;
+    t += `Averages ${fx(c.avg20)} ${P.toLowerCase()} over 20 games (${fx(Math.abs(gap))} ${gap >= 0 ? "above" : "below"} the line) with a typical swing of ±${fx(c.sd20)}; last 5 average ${fx(tr.avg5)}${tr.season != null ? ` vs ${fx(tr.season)} for the season` : ""}.`;
+    const hot = tr.season != null && (over ? tr.avg5 > tr.season * 1.1 : tr.avg5 < tr.season * 0.9);
+    F.push({key: "history", label: "History", st: st(c.histBlend >= 0.62, c.histBlend < 0.5), text: t, short: `${c.side} ${c.line} hit ${h.l10.hit}/${h.l10.n} lately${hot ? ", trending the right way" : ""}`}); }
+  // 2 minutes and role
+  { const tr = c.trend, d5 = tr.min5 - tr.min20, vol = c.mSd / Math.max(c.expMin, 1);
+    const good = over ? c.expMin >= 28 && vol < 0.3 : c.expMin <= 24, bad = over ? c.expMin < 22 || vol > 0.4 : c.expMin >= 34;
+    F.push({key: "minutes", label: "Minutes & role", st: st(good, bad), short: `${fx(c.expMin, 0)} projected minutes${c.lineup.starter ? " as a starter" : " off the bench"}`,
+      text: `Projected ~${fx(c.expMin, 0)} minutes (±${fx(c.mSd)} game to game). ${c.lineup.label}: ${c.lineup.basis}. Last 5 games ${fx(tr.min5)} minutes vs ${fx(tr.min20)} over 20${Math.abs(d5) >= 2 ? `, ${d5 > 0 ? "a rising" : "a falling"} role` : ""}. ${over ? "More minutes mean more chances to clear the line." : "Fewer minutes limit how high the total can go."}`}); }
+  // 3 opponent rank allowed
+  { const dv = c.dvp, od = c.oppDef; let t = "", good = false, bad = false, short = "";
+    if (dv) { const thirds = Math.ceil(dv.of / 3), soft = dv.r <= thirds, tough = dv.r > dv.of - thirds; good = over ? soft : tough; bad = over ? tough : soft;
+      t += `${c.opp} ranks ${ordn(dv.r)} of ${dv.of} in ${P.toLowerCase()} allowed to ${c.pos || "this position"}s (${fx(dv.v)} per game${c.dvpLg != null ? ` vs a league average of ${fx(c.dvpLg)}` : ""}; rank 1 allows the most). `; short = `${c.opp} ${soft ? "allows a lot" : tough ? "is stingy" : "is average"} in ${P.toLowerCase()} to ${c.pos || "the position"}s (#${dv.r})`; }
+    if (od) { t += `Overall, their defence is rated ${fx(od.v)} points allowed per 100 possessions (${ordn(od.rank)}-best of ${od.of}).`; if (!dv) { good = over ? od.rank > od.of * 2 / 3 : od.rank <= od.of / 3; bad = over ? od.rank <= od.of / 3 : od.rank > od.of * 2 / 3; short = `${c.opp} defence ranks ${ordn(od.rank)} of ${od.of}`; } }
+    F.push({key: "matchup", label: "Opponent rank allowed", st: dv || od ? st(good, bad) : "neutral", text: t || "No defensive ranking data available.", short: short || "no defensive data"}); }
+  // 4 pace
+  { const pf = c.factors.find(x => /pace/i.test(x.name)), od = c.oppDef;
+    if (pf) { const good = over ? pf.f > 1.005 : pf.f < 0.995, bad = over ? pf.f < 0.995 : pf.f > 1.005;
+      F.push({key: "pace", label: "Game pace", st: st(good, bad), short: `${pf.f > 1.005 ? "faster" : pf.f < 0.995 ? "slower" : "average"} game pace (${sg((pf.f - 1) * 100)}%)`, text: `Expected pace moves this projection ${sg((pf.f - 1) * 100)}%${pf.note ? " (" + pf.note.replace(/[.\s]+$/, "") + ")" : ""}.${od && od.paceRank ? ` ${c.opp} plays at the ${ordn(od.paceRank)}-fastest pace of ${od.of}.` : ""} ${pf.f > 1.005 ? "More possessions mean more shots, boards and passes." : pf.f < 0.995 ? "Fewer possessions trim counting stats." : ""}`.trim()}); }
+    else F.push({key: "pace", label: "Game pace", st: "neutral", text: "No pace data available.", short: "no pace data"}); }
+  // 5 head-to-head
+  { const hs = c.h2hS, hh = c.h2h;
+    if (hs.n >= 3) { const r = hh.pct; F.push({key: "h2h", label: "Head-to-head", st: st(r >= 0.6, r <= 0.4), short: `${hh.hit}/${hh.n} vs ${c.opp}`, text: `${hs.n} stored games vs ${c.opp}: averaged ${fx(hs.mean)} ${P.toLowerCase()} in ${fx(hs.min, 0)} minutes, cleared ${c.side} ${c.line} in ${hh.hit} of ${hh.n}. Open HEAD-TO-HEAD for older seasons, role changes and the game log.`}); }
+    else F.push({key: "h2h", label: "Head-to-head", st: "neutral", short: `${hs.n} game${hs.n === 1 ? "" : "s"} vs ${c.opp}`, text: `Only ${hs.n} stored game${hs.n === 1 ? "" : "s"} vs ${c.opp}${hs.n ? ` (${fx(hs.mean)} avg)` : ""}: too few to weigh. Open HEAD-TO-HEAD for older seasons.`}); }
+  // 6 teammates and availability
+  { const okm = c.mates.filter(m => m.ok && m.status && /out|doubtful/i.test(m.status)), q = /questionable|probable|day/i.test(c.avail.status || "") ;
+    let t = "", good = false, bad = false, short = "no key teammate absences";
+    if (okm.length) { const net = okm.reduce((a, m) => a * (m.ratio || 1), 1); good = over ? net > 1.02 : net < 0.98; bad = over ? net < 0.98 : net > 1.02;
+      t += okm.map(m => `${m.name} is ${m.status.toLowerCase()}: ${fx(m.mWithout)} ${P.toLowerCase()} in ${m.nWithout} games without him vs ${fx(m.mWith)} with${m.nWithout < 8 ? " (small sample)" : ""}${m.conditioned ? ", measured given the earlier absences" : ""}.`).join(" ") + ` Combined effect on the projection: ${sg((net - 1) * 100)}%. `; short = `${okm.map(m => m.name).join(" & ")} out`; }
+    else t += c.outs.length ? `${c.outs.map(o => o.name).join(", ")} ${c.outs.length > 1 ? "are" : "is"} out, but there are too few games with and without ${c.outs.length > 1 ? "them" : "him"} to adjust. ` : "No key teammate absences listed. ";
+    if (q) { bad = true; t += `${c.name} himself is listed ${c.avail.status}${c.avail.detail ? " (" + c.avail.detail.slice(0, 80) + ")" : ""}. `; short = `own status: ${c.avail.status}`; }
+    t += c.lineup.confirmed ? "The starting lineup is confirmed." : "The lineup is not confirmed yet, so check news near tip-off.";
+    F.push({key: "avail", label: "Teammates & availability", st: st(good, bad), text: t, short}); }
+  // 7 price
+  { if (c.edge != null) F.push({key: "value", label: "Price & value", st: st(c.edge >= 0.03, c.edge < 0), short: `${sg(c.edge * 100)} pt edge vs the book`, text: `Model ${pc(c.pCal)} vs the book's ${pc(c.implied)} ${c.vigRemoved ? "(margin removed)" : "(includes margin, only one side priced)"}: ${sg(c.edge * 100)} points of edge, expected value ${c.ev == null ? "n/a" : sg(c.ev * 100) + "% per unit"} at ${E.fmtOdds(c.price)}.${c.shop && c.shop.length > 1 && c.shop[0].ev != null && c.shop[0].book !== c.book ? ` Best price: ${c.shop[0].book} ${c.shop[0].line} (${E.fmtOdds(c.shop[0].price)}).` : ""}${c.move && c.move.open[1] !== c.move.cur[1] ? ` The line moved ${c.move.open[1]} to ${c.move.cur[1]} since it was first seen.` : ""}`});
+    else F.push({key: "value", label: "Price & value", st: "neutral", short: "no price for this side", text: "No sportsbook price for this side, so value cannot be measured. The probability above is the model's alone."}); }
+  const scored = F.filter(x => x.st !== "neutral"), nf = F.filter(x => x.st === "for").length, na = F.filter(x => x.st === "against").length;
+  const strength = nf >= 5 && na === 0 ? "Strong" : nf - na >= 2 ? "Solid" : nf - na >= 0 ? "Mixed" : "Weak";
+  const cases = F.filter(x => x.st === "for").map(x => x.short), risks = [...F.filter(x => x.st === "against").map(x => x.short), ...c.flags.filter(x => !/Lineup not confirmed/.test(x)).slice(0, 2)];
+  const paragraph = `${c.name}'s ${ord} ${c.line} ${P.toLowerCase()} rates ${strength.toLowerCase()} on the data: ${cases.length ? cases.join("; ") : "no single factor stands out"}. ${risks.length ? "What could go wrong: " + risks.join("; ") + "." : "No major red flags in the data."} The model projects ${fx(c.mu)} (±${fx(c.sd)}) against the ${c.line} line, a ${pc(c.pCal)} chance of ${over ? "going over" : "staying under"}.`;
+  return {headline: `${ord} ${c.line} ${c.prop}: ${nf} of ${scored.length} factors support it, ${na} against.`, strength, factors: F, cases, risks, paragraph, supports: nf, against: na};
+}
+
+const E = {analysis, analystReport, teamRanks, beneficiaries, softSpots, formWatch, CFG, dec, impl, noVig, evUnit, fmtOdds, logit, sigm, applyCal, fitPlatt, brier, logLoss, calBins, sideHit, seasonStartOf, rateSet, projMinutes, predictV2, splitMate, multiTeammate, meanUsg, classify,
   indexInjuries, lineupInfo, buildCandidates, rankPicks, withoutAnalysis, h2hAnalysis, gradeLog, unitProfit, shop, avgMin, firstOn, gameSet};
 if (typeof module !== "undefined" && module.exports) module.exports = E; else root.E = E;
 })(typeof window !== "undefined" ? window : globalThis, _stats);

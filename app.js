@@ -18,9 +18,10 @@ const saveFav = () => { try { localStorage.setItem("fav", JSON.stringify([...fav
 // ---------- data / compute ----------
 async function onData() {
   const first = !A.loaded; A.loaded = true;
-  const [lu, lh, hi, cal, bt] = await Promise.all([jget("data/lineups.json"), jget("data/lines_history.json"), jget("data/history.json"), first ? jget("data/calibration.json") : null, first ? jget("data/backtest.json") : null]);
+  const [lu, lh, hi, cal, bt, ls] = await Promise.all([jget("data/lineups.json"), jget("data/lines_history.json"), jget("data/history.json"), first ? jget("data/calibration.json") : null, first ? jget("data/backtest.json") : null, jget("data/lines_status.json")]);
+  A.x.ls = ls;
   A.x.lineups = lu || {games: {}}; A.x.lineHist = lh || {history: {}}; A.x.hist = hi || A.x.hist; if (first) { A.x.cal = cal; A.x.bt = bt; }
-  const sig = [D.updated, G.updated, X.updated, LN.updated, A.x.lineups.updated, A.x.lineHist.updated, A.day, A.x.hist && A.x.hist.updated].join("|");
+  const sig = [D.updated, G.updated, X.updated, LN.updated, A.x.lineups.updated, A.x.lineHist.updated, A.x.ls && A.x.ls.updated, A.day, A.x.hist && A.x.hist.updated].join("|");
   if (sig !== A.sig) { A.sig = sig; compute(); renderPicks(); renderAnalyst(); renderWatch(); renderHistory(); if (A.tab === "compare") renderCompare(); }
   else $("fresh") && refreshFresh();
   if (first) { renderEval(); renderCompare(); }
@@ -38,7 +39,7 @@ function freshHTML() {
   const item = (l, iso, warnMin) => `<span>${l}: <b class="${iso && warnMin && ageMin(iso) > warnMin ? "stale" : ""}">${iso ? ago(iso) : "unavailable"}</b></span>`;
   return item("Player stats", D.updated, 90) + item("Injuries", X.injuries && X.injuries.ok ? X.injuries.updated : null, 90) + item("Sportsbook lines", LN.updated, 12 * 60) +
     `<span>Lineups: <b>${conf}/${slate.length} games confirmed</b>${lu.updated ? " · checked " + ago(lu.updated) : ""}</span>` + item("Schedule", G.updated, 30) +
-    `<span>Calibration: <b>${A.x.cal ? "fitted " + new Date(A.x.cal.generated).toLocaleDateString() : "none"}</b></span>`;
+    `<span>Line fetch: <b class="${A.x.ls && A.x.ls.ok === false ? "stale" : ""}" title="${esc(A.x.ls ? A.x.ls.message : "")}">${A.x.ls && A.x.ls.updated ? (A.x.ls.ok ? "ok " : "FAILED ") + ago(A.x.ls.updated) : "never run"}</b></span>` + `<span>Calibration: <b>${A.x.cal ? "fitted " + new Date(A.x.cal.generated).toLocaleDateString() : "none"}</b></span>`;
 }
 function refreshFresh() { const e = $("fresh"); if (e) e.innerHTML = freshHTML(); }
 
@@ -56,8 +57,14 @@ function movement(p) {
   if (!p.move) return ""; const o = p.move.open, c = p.move.cur; if (o[1] === c[1] && o[2] === c[2]) return `<span class="chip"><small>Line unchanged since</small> ${fdt(o[0])}</span>`;
   return `<span class="chip y"><small>Line moved</small> ${o[1]} (${E.fmtOdds(o[2])}) → <b>${c[1]} (${E.fmtOdds(c[2])})</b> <small>since ${fdt(o[0])}</small></span>`;
 }
+const FL = {history: "History", minutes: "Minutes", matchup: "Matchup", pace: "Pace", h2h: "H2H", avail: "Avail.", value: "Value"};
+function scoreChips(an) { return an.factors.map(f => `<span class="chip ${f.st === "for" ? "g" : f.st === "against" ? "r" : ""}" title="${esc(f.short)}"><small>${FL[f.key]}</small> ${f.st === "for" ? "▲" : f.st === "against" ? "▼" : "●"}</span>`).join(""); }
+function whyBlock(c) {
+  const a = E.analysis(c), rd = {for: "▲ Supports", against: "▼ Against", neutral: "● Neutral"};
+  return `<h4>Analyst breakdown — ${a.strength}</h4><div class="note"><b>${esc(a.headline)}</b> ▲ supports this pick, ▼ works against it, ● neutral or not enough data.</div><div class="tbl"><table><tr><th>Factor</th><th>Read</th><th>Evidence</th></tr>${a.factors.map(f => `<tr><td style="white-space:nowrap"><b>${f.label}</b></td><td class="${f.st === "for" ? "HIT" : f.st === "against" ? "MISS" : "PUSH"}" style="white-space:nowrap">${rd[f.st]}</td><td style="white-space:normal;min-width:260px">${esc(f.text)}</td></tr>`).join("")}</table></div>`;
+}
 function card(p) {
-  const open = A.open.has(p.id), when = (p.date === (G.scoreDate || p.date) ? "Today" : "Tomorrow") + " " + ftm(p.startUTC), isFav = fav.has(p.pid);
+  const an = E.analysis(p), open = A.open.has(p.id), when = (p.date === (G.scoreDate || p.date) ? "Today" : "Tomorrow") + " " + ftm(p.startUTC), isFav = fav.has(p.pid);
   const lu = p.lineup, av = p.avail, price = p.price != null ? `${esc(p.book)} <b>${E.fmtOdds(p.price)}</b>` : `${esc(p.book)} <b>no price</b>`;
   const lineAge = ageMin(LN.updated);
   return `<article class="pick" data-id="${esc(p.id)}"><div class="rk">${p.rank ?? ""}</div>
@@ -69,14 +76,14 @@ function card(p) {
    <span class="chip ${av.cls === "questionable" ? "y" : av.cls === "probable" ? "" : "c"}">${esc(av.status)}</span>
    <span class="chip">${price}${p.implied != null ? ` · book ${pct(p.implied)}${p.vigRemoved ? " no-vig" : " (with margin)"}` : ""}</span>
    ${p.edge != null ? `<span class="chip ${p.edge > 0.03 ? "g" : p.edge < 0 ? "r" : ""}"><small>Edge</small> <b>${sgn(p.edge * 100)} pts</b></span>` : ""}${p.ev != null ? `<span class="chip ${p.ev > 0 ? "g" : "r"}"><small>EV/unit</small> <b>${sgn(p.ev * 100)}%</b></span>` : ""}${movement(p)}${lineAge > 360 ? `<span class="chip r">Line ${ago(LN.updated)}</span>` : ""}</div>
-  <div class="span2 why">${p.reasons.map(esc).join(" ")}</div>
+  <div class="span2 hh"><small>Analyst scorecard (▲ supports · ▼ against · ● neutral)</small>${scoreChips(an)}<span class="chip ${an.strength === "Strong" || an.strength === "Solid" ? "g" : an.strength === "Weak" ? "r" : "y"}"><b>${an.strength}</b></span></div><div class="span2 why">${esc(an.paragraph)}</div>
   <div class="span2 acts"><button class="btn pri" data-a="wo" data-id="${esc(p.id)}">WITHOUT TEAMMATE</button><button class="btn pri" data-a="h2h" data-id="${esc(p.id)}">HEAD-TO-HEAD</button>
-   <button class="btn sec" data-a="det" data-id="${esc(p.id)}">${open ? "Hide details" : "Details"}</button><button class="btn ghost" data-a="exp" data-id="${esc(p.id)}">Explorer</button><button class="btn ghost" data-a="fav" data-id="${esc(p.id)}">${isFav ? "★ Saved" : "☆ Watch"}</button></div>
+   <button class="btn sec" data-a="det" data-id="${esc(p.id)}">${open ? "Hide analysis" : "WHY THIS PICK"}</button><button class="btn ghost" data-a="exp" data-id="${esc(p.id)}">Explorer</button><button class="btn ghost" data-a="fav" data-id="${esc(p.id)}">${isFav ? "★ Saved" : "☆ Watch"}</button></div>
   <div class="span2 det ${open ? "on" : ""}">${open ? details(p) : ""}</div></article>`;
 }
 function details(p) {
-  const hv = p.hist, mut = c => `<span class="mut">${c}</span>`, row = (a, b, c) => `<tr><td>${a}</td><td class="n">${b}</td><td>${c}</td></tr>`;
-  return `<h4>More history (not a forecast)</h4><div class="hh">${chipH("L40", hv.l40)}${chipH("Season", hv.season)}<span class="chip"><small>Avg L20</small> <b>${f1(p.avg20)}</b></span><span class="chip"><small>Std dev</small> <b>${f1(p.sd20)}</b></span><span class="chip ${p.cv < 0.3 ? "g" : p.cv > 0.5 ? "r" : ""}"><small>Consistency</small> ${p.cv < 0.3 ? "high" : p.cv > 0.5 ? "low" : "medium"}</span>${p.h2h.n ? `<span class="chip"><small>vs ${p.opp} (stored)</small> ${rt(p.h2h)}</span>` : ""}</div>
+  const hv = p.hist, why = whyBlock(p), mut = c => `<span class="mut">${c}</span>`, row = (a, b, c) => `<tr><td>${a}</td><td class="n">${b}</td><td>${c}</td></tr>`;
+  return why + `<h4>More history (not a forecast)</h4><div class="hh">${chipH("L40", hv.l40)}${chipH("Season", hv.season)}<span class="chip"><small>Avg L20</small> <b>${f1(p.avg20)}</b></span><span class="chip"><small>Std dev</small> <b>${f1(p.sd20)}</b></span><span class="chip ${p.cv < 0.3 ? "g" : p.cv > 0.5 ? "r" : ""}"><small>Consistency</small> ${p.cv < 0.3 ? "high" : p.cv > 0.5 ? "low" : "medium"}</span>${p.h2h.n ? `<span class="chip"><small>vs ${p.opp} (stored)</small> ${rt(p.h2h)}</span>` : ""}</div>
   <h4>Model (estimate)</h4><div>Expects <b>${f1(p.mu)}</b> ±${f1(p.sd)} ${FP(p.prop).toLowerCase()} · raw ${pct(p.pModel)} → calibrated <b>${pct(p.pCal)}</b>${p.push > 0.005 ? ` · push ${pct(p.push)}` : ""} · minutes ${f1(p.expMin)} (volatility ±${f1(p.mSd)}). Lineup basis: ${esc(p.lineup.basis)}.${p.usg != null ? ` Usage ${pct(p.usg)}.` : ""}</div>
   <h4>Adjustments applied once each</h4>${p.factors.length ? `<div class="tbl"><table>${p.factors.map(f => `<tr><td>${esc(f.name)}</td><td class="n ${f.f > 1.001 ? "HIT" : f.f < 0.999 ? "MISS" : ""}">${sgn((f.f - 1) * 100)}%</td><td>${esc(f.note)}</td></tr>`).join("")}</table></div>` : mut("None available.")}
   <h4>Teammates out or doubtful on ${p.team}</h4>${p.outs.length ? `<div class="tbl"><table><tr><th>Player</th><th>Status</th><th class="n">${p.prop} without</th><th class="n">with</th><th class="n">Games w/o</th></tr>${p.outs.map(o => { const m = p.mates.find(x => x.id === o.id); return `<tr><td>${esc(o.name)}</td><td>${esc(o.status)}</td><td class="n">${m && m.mWithout != null ? f1(m.mWithout) : "—"}</td><td class="n">${m && m.mWith != null ? f1(m.mWith) : "—"}</td><td class="n">${m ? m.nWithout : "—"}${m && !m.ok ? " ⚠" : ""}</td></tr>`; }).join("")}</table></div>` + mut("Only the 4 highest-minute absentees are modelled, each measured inside games where the earlier ones were also out. ⚠ = fewer than 3 games with or without him, so no adjustment.") : mut(X.injuries && X.injuries.ok ? "None listed." : "Injury data unavailable.")}
@@ -96,7 +103,11 @@ function edgeTable() {
   <label>Min model %<input id="fprob" type="number" min="0" max="95" step="5" value="${A.f.prob}" style="width:70px"></label><label>Lineup<select id="flu">${opt("", "Any", A.f.lineup)}${opt("confirmed", "Confirmed", A.f.lineup)}${opt("projected", "Projected", A.f.lineup)}</select></label>
   <label><span><input id="fodds" type="checkbox" ${A.f.oddsOnly ? "checked" : ""}> priced only</span></label><label><span><input id="fall" type="checkbox" ${A.f.showAll ? "checked" : ""}> include unreliable</span></label></div>
   ${L.length ? `<div class="tbl"><table><tr><th>Player</th><th>Pick</th><th class="n">Model</th><th class="n">L10</th><th class="n">Book</th><th class="n">Edge</th><th class="n">EV</th><th class="n">Min</th><th>Lineup</th><th></th></tr>${L.map(c => `<tr><td>${esc(c.name)} <small class="mut">${c.team}</small></td><td><span class="${c.side === "over" ? "HIT" : ""}" style="${c.side === "under" ? "color:var(--under);font-weight:600" : ""}">${c.side.toUpperCase()}</span> ${c.line} ${c.prop}</td><td class="n">${pct(c.pCal)}</td><td class="n">${c.hist.l10.hit}/${c.hist.l10.n}</td><td class="n">${c.price != null ? E.fmtOdds(c.price) : "—"}</td><td class="n ${c.edge > 0.03 ? "HIT" : c.edge < 0 ? "MISS" : ""}">${c.edge == null ? "—" : sgn(c.edge * 100)}</td><td class="n">${c.ev == null ? "—" : sgn(c.ev * 100) + "%"}</td><td class="n">${c.expMin.toFixed(0)}</td><td>${c.lineup.confirmed ? "Conf." : "Proj."} ${c.lineup.starter ? "S" : "B"}</td>
-   <td style="white-space:nowrap"><button class="btn sec" data-a="wo" data-id="${esc(c.id)}">W/O TM</button> <button class="btn sec" data-a="h2h" data-id="${esc(c.id)}">H2H</button></td></tr>`).join("")}</table></div>` : '<span class="mut">No rows match.</span>'}</div>`;
+   <td style="white-space:nowrap"><button class="btn pri" data-a="det" data-id="${esc(c.id)}">${A.open.has(c.id) ? "Hide" : "WHY"}</button> <button class="btn sec" data-a="wo" data-id="${esc(c.id)}">W/O TM</button> <button class="btn sec" data-a="h2h" data-id="${esc(c.id)}">H2H</button></td></tr>${A.open.has(c.id) ? `<tr><td colspan="10" style="white-space:normal;background:#0f1211"><div class="det on">${E.analysis(c) && details(c)}</div><div class="why" style="margin-top:8px">${esc(E.analysis(c).paragraph)}</div></td></tr>` : ""}`).join("")}</table></div>` : '<span class="mut">No rows match.</span>'}</div>`;
+}
+function lineStatusHTML() {
+  const s = A.x.ls; if (!s || !s.updated) return `<div class="note"><b>Last line fetch:</b> the “fetch-prop-lines” workflow has not run yet.</div>`;
+  return `<div class="note"><b>Last line fetch (${ago(s.updated)}):</b> ${s.ok ? "succeeded" : "<span class='MISS'>no lines saved</span>"}. ${esc(s.message)}${s.events != null ? ` · games returned: ${s.events}, already started: ${s.startedSkipped}, markets parsed: ${s.markets}${s.byStat && Object.keys(s.byStat).length ? " (" + Object.entries(s.byStat).map(([k, v]) => k + " " + v).join(", ") + ")" : ""}` : ""}${s.unmappedStatIds && s.unmappedStatIds.length ? ` · unrecognised stat ids: ${esc(s.unmappedStatIds.join(", "))}` : ""}</div>`;
 }
 function renderPicks() {
   const root = $("picksRoot"), slate = (G.games || []).filter(g => g.status === 1 && (g.day ?? 0) === A.day), anyDay = d => (G.games || []).some(g => g.status === 1 && (g.day ?? 0) === d);
@@ -104,7 +115,7 @@ function renderPicks() {
   let body;
   if (!D.players.length) body = `<div class="empty"><h3>No data yet</h3>Run <code>python sync.py</code> (or the “sync-nba-data” workflow) first.</div>`;
   else if (!slate.length) body = `<div class="empty"><h3>No upcoming games on this day</h3>Games that have started or finished are excluded because their lines are closed.</div>`;
-  else if (!LN.updated) body = `<div class="empty"><h3>No sportsbook lines on file</h3>The Top 10 only ranks props that have a <b>real sportsbook line</b>; it never makes lines up. Add the <code>SGO_API_KEY</code> repository secret and run the “fetch-prop-lines” workflow (see README). Meanwhile, the <b>Analyst Desk</b> tab already works without lines: pace, defence, injuries and who benefits from each absence.</div>`;
+  else if (!LN.updated) body = `<div class="empty"><h3>No sportsbook lines on file</h3>The Top 10 only ranks props that have a <b>real sportsbook line</b>; it never makes lines up. Add the <code>SGO_API_KEY</code> repository secret and run the “fetch-prop-lines” workflow (see README).${lineStatusHTML()} Meanwhile, the <b>Analyst Desk</b> tab already works without lines: pace, defence, injuries and who benefits from each absence.</div>`;
   else if (!A.picks.length) body = `<div class="empty"><h3>No reliable picks right now</h3>${A.cands.length ? `${A.cands.length} line/side combinations were checked, but none cleared the reliability bar` : "No lines matched today's players"} (≥${E.CFG.minLogs} games, ≥${E.CFG.minExpMin} projected minutes, model probability ≥${E.CFG.minProb * 100}% and a supportive hit-rate history, player not out/doubtful). The list is never padded to 10.<br>Lines cover: ${[...new Set(Object.keys(LN.lines).map(k => k.split("|")[1]))].join(", ") || "nothing"}.</div>`;
   else body = `<div class="picks">${A.picks.map(card).join("")}</div>${A.picks.length < 10 ? `<div class="note">Only ${A.picks.length} reliable opportunit${A.picks.length === 1 ? "y" : "ies"} found; the list is not padded to 10.</div>` : ""}`;
   root.innerHTML = `<div class="hero"><h2>TOP 10 <span>BEST PICKS</span> ${A.day ? "TOMORROW" : "TODAY"}</h2>${seg}</div><div class="fresh" id="fresh">${freshHTML()}</div>
