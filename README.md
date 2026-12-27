@@ -44,3 +44,9 @@ The original Explorer is untouched (tab "Explorer"); `stats.js` only gained extr
 ## Pick explanations and line diagnostics
 * Every Top 10 card and every row of "Daily recommendations & best statistical edges" has **WHY THIS PICK / WHY**: a scorecard of 7 factors (history, minutes and role, opponent rank allowed by position, game pace, head-to-head, teammates and availability, price) with the numbers behind each, direction-aware for OVER and UNDER (`analysis()` in `engine.js`).
 * `lines.py` now writes `data/lines_status.json` on every run (success or failure) and the site shows it: HTTP errors, "0 games returned", "games returned but no player props", unrecognised stat ids. If the Top 10 is empty, that message tells you why.
+
+## Minimum odds filter
+Top 10 and the edges table only show picks whose price on the recommended side pays at least **1.70 decimal** (about -143 American). Picks with no price are hidden because their odds cannot be verified. Change it with the "Minimum odds (decimal)" box on the Top 10 tab (saved in your browser; 1.00 turns it off). The default lives in `CFG.minOdds` in `engine.js`, which also governs which picks `tools/snapshot.js` records.
+
+## Prediction history by day, with win/loss and % return
+Pick a day (or click a row in "Day by day") to see only that day's games, grouped by game. Totals show wins, losses, pushes, win % (wins / decided picks), net units and return on stake. Units assume a flat 1-unit stake at the price recorded before the game; these are tracked picks, not placed wagers. The math lives in `historyStats` / `historyByDay` (`engine.js`) and is covered by `test_engine.js`.

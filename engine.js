@@ -6,7 +6,7 @@ const _stats = typeof require === "function" ? require("./stats.js") : {PROPS, m
 const {PROPS, mean, median, sd, probabilities, ctxFactors, norm, clamp} = S;
 
 // ---------- thresholds (exported so the UI can describe them) ----------
-const CFG = {minLogs: 15, minExpMin: 18, minProb: 0.56, minHist: 0.5, maxPerGame: 4, topN: 10, staleLinesMin: 12 * 60};
+const CFG = {minOdds: 1.7, minLogs: 15, minExpMin: 18, minProb: 0.56, minHist: 0.5, maxPerGame: 4, topN: 10, staleLinesMin: 12 * 60};
 
 // ---------- odds maths ----------
 const dec = a => a == null ? null : a > 0 ? 1 + a / 100 : 1 + 100 / -a;
@@ -230,9 +230,10 @@ function buildCandidates(env) {
   return out;
 }
 // Best reliable side per player (no duplicates), at most `maxPerGame` per game, never padded to ten.
-function rankPicks(cands, n = CFG.topN, maxPerGame = CFG.maxPerGame) {
+const oddsOk = (c, minOdds) => !(minOdds > 1) || (c.price != null && dec(c.price) >= minOdds - 1e-9); // minimum DECIMAL odds on the pick's own side; no price = cannot verify = excluded
+function rankPicks(cands, n = CFG.topN, maxPerGame = CFG.maxPerGame, minOdds = CFG.minOdds) {
   const seenP = new Set(), perG = {}, out = [];
-  for (const c of cands.filter(c => c.reliable).sort((a, b) => b.score - a.score)) {
+  for (const c of cands.filter(c => c.reliable && oddsOk(c, minOdds)).sort((a, b) => b.score - a.score)) {
     if (seenP.has(c.pid) || (perG[c.gameId] || 0) >= maxPerGame) continue;
     seenP.add(c.pid); perG[c.gameId] = (perG[c.gameId] || 0) + 1; out.push({...c, rank: out.length + 1}); if (out.length >= n) break;
   }
@@ -381,7 +382,22 @@ function analysis(c) {
   return {headline: `${ord} ${c.line} ${c.prop}: ${nf} of ${scored.length} factors support it, ${na} against.`, strength, factors: F, cases, risks, paragraph, supports: nf, against: na};
 }
 
-const E = {analysis, analystReport, teamRanks, beneficiaries, softSpots, formWatch, CFG, dec, impl, noVig, evUnit, fmtOdds, logit, sigm, applyCal, fitPlatt, brier, logLoss, calBins, sideHit, seasonStartOf, rateSet, projMinutes, predictV2, splitMate, multiTeammate, meanUsg, classify,
+// ---------- Prediction history maths: wins/losses/pushes and return on a flat 1-unit stake at the price recorded before the game ----------
+function historyStats(picks) {
+  const g = picks.filter(x => x.status === "graded"), W = g.filter(x => x.result === "WIN").length, L = g.filter(x => x.result === "LOSS").length, P = g.filter(x => x.result === "PUSH").length;
+  const priced = g.filter(x => x.profit != null && !isNaN(x.profit)), units = priced.reduce((s, x) => s + x.profit, 0);
+  return {picks: picks.length, graded: g.length, pending: picks.filter(x => x.status === "pending").length, voided: picks.filter(x => x.status === "void").length, wins: W, losses: L, pushes: P,
+    winRate: W + L ? W / (W + L) : null, priced: priced.length, units, roi: priced.length ? units / priced.length : null};
+}
+function historyByDay(picks) { // newest day first
+  const days = {}; for (const x of picks) (days[x.date] = days[x.date] || []).push(x);
+  return Object.keys(days).sort().reverse().map(d => ({date: d, items: days[d], ...historyStats(days[d])})); // .picks is the COUNT (from historyStats), .items the list
+}
+function cumulativeUnits(picks) { // by game date, then recording time; only graded priced picks
+  let u = 0; return picks.filter(x => x.status === "graded" && x.profit != null).sort((a, b) => (a.date + a.recordedAt) < (b.date + b.recordedAt) ? -1 : 1).map(x => ({date: x.date, units: (u += x.profit)}));
+}
+
+const E = {historyStats, historyByDay, cumulativeUnits, oddsOk, analysis, analystReport, teamRanks, beneficiaries, softSpots, formWatch, CFG, dec, impl, noVig, evUnit, fmtOdds, logit, sigm, applyCal, fitPlatt, brier, logLoss, calBins, sideHit, seasonStartOf, rateSet, projMinutes, predictV2, splitMate, multiTeammate, meanUsg, classify,
   indexInjuries, lineupInfo, buildCandidates, rankPicks, withoutAnalysis, h2hAnalysis, gradeLog, unitProfit, shop, avgMin, firstOn, gameSet};
 if (typeof module !== "undefined" && module.exports) module.exports = E; else root.E = E;
 })(typeof window !== "undefined" ? window : globalThis, _stats);
