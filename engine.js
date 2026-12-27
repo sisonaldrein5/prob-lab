@@ -387,7 +387,7 @@ function historyStats(picks) {
   const g = picks.filter(x => x.status === "graded"), W = g.filter(x => x.result === "WIN").length, L = g.filter(x => x.result === "LOSS").length, P = g.filter(x => x.result === "PUSH").length;
   const priced = g.filter(x => x.profit != null && !isNaN(x.profit)), units = priced.reduce((s, x) => s + x.profit, 0);
   return {picks: picks.length, graded: g.length, pending: picks.filter(x => x.status === "pending").length, voided: picks.filter(x => x.status === "void").length, wins: W, losses: L, pushes: P,
-    winRate: W + L ? W / (W + L) : null, priced: priced.length, units, roi: priced.length ? units / priced.length : null};
+    winRate: W + L ? W / (W + L) : null, lossRate: W + L ? L / (W + L) : null, priced: priced.length, units, roi: priced.length ? units / priced.length : null};
 }
 function historyByDay(picks) { // newest day first
   const days = {}; for (const x of picks) (days[x.date] = days[x.date] || []).push(x);

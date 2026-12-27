@@ -50,3 +50,6 @@ Top 10 and the edges table only show picks whose price on the recommended side p
 
 ## Prediction history by day, with win/loss and % return
 Pick a day (or click a row in "Day by day") to see only that day's games, grouped by game. Totals show wins, losses, pushes, win % (wins / decided picks), net units and return on stake. Units assume a flat 1-unit stake at the price recorded before the game; these are tracked picks, not placed wagers. The math lives in `historyStats` / `historyByDay` (`engine.js`) and is covered by `test_engine.js`.
+
+## My bets (checkboxes in Prediction history)
+Tick the box next to each pick you actually bet. "MY BETS" then counts only those: wins, losses, pushes, win %, loss % (both out of decided picks, pushes excluded), net units, return on stake, and profit at the stake you type in. It follows the Day, Prop and Status filters. Ticks and the stake are stored in your browser only (localStorage), so they do not sync between devices. Profit uses the odds recorded when the pick was made.
