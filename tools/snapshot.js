@@ -18,12 +18,12 @@ function main(now = new Date()) {
   const fresh = LN && LN.updated && (+now - Date.parse(LN.updated)) < E.CFG.staleLinesMin * 60000;
   if (fresh) {
     for (const day of [0, 1]) {
-      const cands = E.buildCandidates({players: D.players, games: G.games, day, lines: LN.lines, hist: LH.history, injuries: X.injuries, teams: X.teams, lgDef: X.lgDef, dvp: X.dvp, lineups: LU, cal: CAL, season: D.season, now, scoreDate: today, linesUpdated: LN.updated});
+      const cands = E.buildCandidates({players: D.players, games: G.games, day, lines: LN.lines, hist: LH.history, injuries: X.injuries, teams: X.teams, lgPace: X.lgPace, lgDef: X.lgDef, dvp: X.dvp, lineups: LU, cal: CAL, season: D.season, now, scoreDate: today, linesUpdated: LN.updated});
       for (const p of E.rankPicks(cands)) {
         if (H.picks.some(e => e.id === p.id)) continue;
         if (p.startUTC && Date.parse(p.startUTC) <= +now) continue;
         H.picks.push({id: p.id, pid: p.pid, name: p.name, team: p.team, opp: p.opp, home: p.home, date: p.date, gameId: p.gameId, prop: p.prop, side: p.side, line: p.line, book: p.book, price: p.price, otherPrice: p.otherPrice,
-          implied: p.implied, vigRemoved: p.vigRemoved, pModel: p.pCal, pRaw: p.pModel, score: Math.round(p.score * 10) / 10, rank: p.rank, expMin: Math.round(p.expMin * 10) / 10, lineup: p.lineup.label, hist10: p.hist.l10.pct,
+          implied: p.implied, vigRemoved: p.vigRemoved, pModel: p.pCal, pRaw: p.pModel, score: Math.round(p.score * 10) / 10, analyst: Math.round(p.analystScore * 10) / 10, grade: p.grade, supports: E.analysis(p).supports, against: E.analysis(p).against, rank: p.rank, expMin: Math.round(p.expMin * 10) / 10, lineup: p.lineup.label, hist10: p.hist.l10.pct,
           recordedAt: now.toISOString(), lineUpdated: LN.updated, status: "pending"}); added++;
       }
     }
